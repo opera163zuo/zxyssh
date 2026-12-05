@@ -5,17 +5,20 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useNotificationStore } from '../../stores/notificationStore';
 import { CompletionPopup, type CompletionItem } from './CompletionPopup';
 import { themeColors, xtermTheme } from './themeColors';
 import { MobileKeyBar } from './MobileKeyBar';
 import { useCompletion } from './useCompletion';
 import { applyTrackedInput, getClickedInputPosition, getCursorMoveSequence } from './inputCursor';
 import { ContextMenu, type ContextMenuItem } from '../ContextMenu';
+import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { flushInputBatch } from '../../lib/tauri';
 import {
   getPastedText,
   isNativeTextInputTarget,
   isTerminalKeyboardTarget,
+  isTerminalPasteShortcut,
 } from './terminalKeyboard';
 
 type ConnectionStatus = 'initializing' | 'listening' | 'receiving' | 'error';
@@ -36,7 +39,7 @@ const AGENT_NOTICE_LIFETIME_MS = 12_000;
  * choice must never change what the Agent's own view of a session looks like.
  */
 const TERMINAL_FONT_SIZE = 14;
-const TERMINAL_FONT_FAMILY = 'JetBrains Mono, Menlo, Monaco, Consolas, monospace';
+const TERMINAL_FONT_FAMILY = 'Noto Sans Mono, monospace';
 const TERMINAL_SCROLLBACK_LINES = 10_000;
 
 function fitTerminalIfRenderable(fitAddon: FitAddon, terminalElement: HTMLElement | null): boolean {
@@ -314,36 +317,43 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
       const selection = xterm.getSelection();
       if (selection) {
         try {
-          await navigator.clipboard.writeText(selection);
+          await writeText(selection);
         } catch (err) {
           console.error('[Terminal] Failed to copy:', err);
+          useNotificationStore.getState().error('Copy failed', String(err));
         }
       }
+    }, []);
+
+    const pasteText = useCallback((text: string) => {
+      const sid = sessionIdRef.current;
+      if (!sid || !text) return;
+
+      const xterm = xtermRef.current;
+      if (xterm) {
+        xterm.paste(text);
+      } else {
+        sendInputForSessionRef.current(sid, text);
+      }
+      inputBufferRef.current = '';
+      cursorPositionRef.current = 0;
+      completionActionsRef.current.hideCompletions();
+      completionActionsRef.current.clearGhostText();
     }, []);
 
     const handlePaste = useCallback(async () => {
       const sid = sessionIdRef.current;
-      if (!sid) return;
+      const xterm = xtermRef.current;
+      if (!sid || !xterm) return;
 
       try {
-        const text = await navigator.clipboard.readText();
-        if (text) {
-          const xterm = xtermRef.current;
-          if (xterm) {
-            // xterm adds bracketed-paste markers when the active TUI requests them.
-            xterm.paste(text);
-          } else {
-            sendInputForSessionRef.current(sid, text);
-          }
-          inputBufferRef.current = '';
-          cursorPositionRef.current = 0;
-          completionActionsRef.current.hideCompletions();
-          completionActionsRef.current.clearGhostText();
-        }
-      } catch (err) {
-        console.error('[Terminal] Failed to paste:', err);
+        const text = await readText();
+        if (sessionIdRef.current !== sid || xtermRef.current !== xterm) return;
+        pasteText(text);
+      } catch {
+        useNotificationStore.getState().error('Paste failed', 'Could not read the system clipboard.', 5000);
       }
-    }, []);
+    }, [pasteText]);
 
     const handleMobileKey = useCallback((data: string) => {
       const sid = sessionIdRef.current;
@@ -721,6 +731,11 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
       terminalScreen?.addEventListener('click', handleTerminalClick);
 
       xterm.attachCustomKeyEventHandler((event: KeyboardEvent) => {
+        if (event.type === 'keydown' && isTerminalPasteShortcut(event)) {
+          event.preventDefault();
+          void handlePaste();
+          return false;
+        }
         if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'o') return false;
         if (event.ctrlKey && event.code === 'Space' && event.type === 'keydown') {
           event.preventDefault();
@@ -835,11 +850,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
         if (!text) return;
         event.preventDefault();
         event.stopPropagation();
-        xterm.paste(text);
-        inputBufferRef.current = '';
-        cursorPositionRef.current = 0;
-        completionActionsRef.current.hideCompletions();
-        completionActionsRef.current.clearGhostText();
+        pasteText(text);
       };
       terminalElement.addEventListener('paste', handleTerminalPaste, true);
 

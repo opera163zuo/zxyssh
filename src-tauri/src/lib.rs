@@ -159,6 +159,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             commands::local_files::install_workspace_menu(app)?;
             if let Ok(cwd) = std::env::current_dir() {

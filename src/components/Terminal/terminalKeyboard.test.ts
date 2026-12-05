@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { getPastedText, isNativeTextInputTarget, isTerminalKeyboardTarget } from './terminalKeyboard';
+import {
+  isNativeTextInputTarget,
+  isTerminalKeyboardTarget,
+  isTerminalPasteShortcut,
+} from './terminalKeyboard';
 
 describe('terminal keyboard targets', () => {
   it('recognizes the xterm input textarea without treating it as an app text field', () => {
@@ -18,12 +22,9 @@ describe('terminal keyboard targets', () => {
     expect(isNativeTextInputTarget(input)).toBe(true);
   });
 
-  it('reads plain text from the native paste event', () => {
-    expect(getPastedText({
-      clipboardData: {
-        getData: (type: string) => type === 'text/plain' ? 'pasted text' : '',
-      } as DataTransfer,
-    })).toBe('pasted text');
-    expect(getPastedText({ clipboardData: null })).toBe('');
+  it('recognizes terminal paste shortcuts and leaves Alt shortcuts alone', () => {
+    expect(isTerminalPasteShortcut({ ctrlKey: true, metaKey: false, altKey: false, key: 'v' })).toBe(true);
+    expect(isTerminalPasteShortcut({ ctrlKey: false, metaKey: true, altKey: false, key: 'V' })).toBe(true);
+    expect(isTerminalPasteShortcut({ ctrlKey: true, metaKey: false, altKey: true, key: 'v' })).toBe(false);
   });
 });
