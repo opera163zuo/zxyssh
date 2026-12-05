@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.6.1 — 2026-12-06
+
+- Use the native desktop clipboard for terminal paste shortcuts and menu actions, and surface clipboard failures instead of silently ignoring them.
+- Send arrow keys to the remote terminal even when local suggestions are visible.
+- Bundle Noto Sans Mono Regular and Bold for consistent terminal text rendering.
+
 ## 2.6.0 — 2026-11-04
 
 ### Paired Agents can move binary content

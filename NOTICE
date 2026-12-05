@@ -13,7 +13,8 @@ is retained in licenses/legacy-MIT.txt for previously MIT-licensed portions.
 Git history preserves individual authorship, including the Unix shell
 selection contribution by FellowTraveler. Third-party components retain
 their own licenses and copyright notices; the project's GPL notice does
-not relicense them.
+not relicense them. The bundled Noto Sans Mono font is licensed under SIL OFL 1.1;
+see licenses/Noto-Sans-Mono-Copyright.txt.
 
 Source and build instructions for this distribution:
 https://github.com/opera163zuo/zxyssh
