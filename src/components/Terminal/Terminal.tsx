@@ -12,6 +12,11 @@ import { useCompletion } from './useCompletion';
 import { applyTrackedInput, getClickedInputPosition, getCursorMoveSequence } from './inputCursor';
 import { ContextMenu, type ContextMenuItem } from '../ContextMenu';
 import { flushInputBatch } from '../../lib/tauri';
+import {
+  getPastedText,
+  isNativeTextInputTarget,
+  isTerminalKeyboardTarget,
+} from './terminalKeyboard';
 
 type ConnectionStatus = 'initializing' | 'listening' | 'receiving' | 'error';
 
@@ -368,13 +373,10 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
       setContextMenu((prev) => ({ ...prev, visible: false }));
     }, []);
 
-    const isNativeTextInputTarget = (target: EventTarget | null): boolean => {
-      if (!(target instanceof HTMLElement)) return false;
-      return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
-    };
-
     useEffect(() => {
       const handleKeyDown = (e: KeyboardEvent) => {
+        if (isTerminalKeyboardTarget(e.target)) return;
+
         // Preserve browser-native editing shortcuts inside text inputs/textarea/contenteditable
         if (isNativeTextInputTarget(e.target)) return;
 
@@ -391,10 +393,6 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
           handleCopy();
         }
 
-        if ((e.ctrlKey || e.metaKey) && (e.key === 'v' || (e.shiftKey && e.key === 'V'))) {
-          e.preventDefault();
-          handlePaste();
-        }
       };
 
       window.addEventListener('keydown', handleKeyDown);
@@ -762,35 +760,6 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
           return;
         }
 
-        if (compState.visible) {
-          if (data === '\x1b[A') {
-            compActions.selectPrev();
-            return;
-          }
-          if (data === '\x1b[B') {
-            compActions.selectNext();
-            return;
-          }
-        }
-
-        if (data === '\x1b[C' && compState.ghostText && inputBufferRef.current.length > 0) {
-          const sid = sessionIdRef.current;
-          if (sid) {
-            sendInputFastRef.current(sid, compState.ghostText);
-          }
-          const cursor = cursorPositionRef.current;
-          inputBufferRef.current =
-            inputBufferRef.current.slice(0, cursor) +
-            compState.ghostText +
-            inputBufferRef.current.slice(cursor);
-          cursorPositionRef.current = cursor + compState.ghostText.length;
-          compActions.clearGhostText();
-          if (compState.visible) {
-            compActions.hideCompletions();
-          }
-          return;
-        }
-
         const previousBuffer = inputBufferRef.current;
         const trackedInput = applyTrackedInput(
           previousBuffer,
@@ -861,6 +830,19 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
         onDataRef.current?.(data);
       });
 
+      const handleTerminalPaste = (event: ClipboardEvent) => {
+        const text = getPastedText(event);
+        if (!text) return;
+        event.preventDefault();
+        event.stopPropagation();
+        xterm.paste(text);
+        inputBufferRef.current = '';
+        cursorPositionRef.current = 0;
+        completionActionsRef.current.hideCompletions();
+        completionActionsRef.current.clearGhostText();
+      };
+      terminalElement.addEventListener('paste', handleTerminalPaste, true);
+
       xterm.onResize(({ cols, rows }) => {
         handleTerminalResize(cols, rows);
       });
@@ -903,6 +885,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
       return () => {
         disposed = true;
         terminalScreen?.removeEventListener('click', handleTerminalClick);
+        terminalElement.removeEventListener('paste', handleTerminalPaste, true);
         resizeObserver?.disconnect();
         if (resizeAnimationFrame !== null) {
           cancelAnimationFrame(resizeAnimationFrame);
