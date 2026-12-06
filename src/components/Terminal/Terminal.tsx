@@ -1,10 +1,13 @@
 import { useEffect, useRef, useImperativeHandle, forwardRef, useCallback, useState } from 'react';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
+import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
 import '@xterm/xterm/css/xterm.css';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useTerminalPreferencesStore } from '../../stores/terminalPreferencesStore';
 import { CompletionPopup, type CompletionItem } from './CompletionPopup';
 import { themeColors, xtermTheme } from './themeColors';
 import { MobileKeyBar } from './MobileKeyBar';
@@ -193,6 +196,13 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
     const terminalRef = useRef<HTMLDivElement>(null);
     const xtermRef = useRef<XTerm | null>(null);
     const fitAddonRef = useRef<FitAddon | null>(null);
+    const searchAddonRef = useRef<SearchAddon | null>(null);
+    const findInputRef = useRef<HTMLInputElement>(null);
+    const [findVisible, setFindVisible] = useState(false);
+    const [findQuery, setFindQuery] = useState('');
+    const copyOnSelect = useTerminalPreferencesStore((state) => state.copyOnSelect);
+    const copyOnSelectRef = useRef(copyOnSelect);
+    useEffect(() => { copyOnSelectRef.current = copyOnSelect; }, [copyOnSelect]);
     const eventUnlistenRef = useRef<(() => void) | null>(null);
     const [_connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('initializing');
     const [terminalInitializationFor, setTerminalInitializationFor] = useState<string | null | undefined>(null);
@@ -338,6 +348,56 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
       } catch (err) {
         console.error('[Terminal] Failed to paste:', err);
       }
+    }, []);
+
+    const runFind = useCallback((direction: 'next' | 'previous') => {
+      const addon = searchAddonRef.current;
+      if (!addon) return;
+      if (!findQuery) {
+        addon.clearDecorations();
+        return;
+      }
+      if (direction === 'next') {
+        addon.findNext(findQuery, { incremental: true });
+      } else {
+        addon.findPrevious(findQuery, { incremental: true });
+      }
+    }, [findQuery]);
+
+    const closeFindBar = useCallback(() => {
+      setFindVisible(false);
+      searchAddonRef.current?.clearDecorations();
+      xtermRef.current?.focus();
+    }, []);
+
+    const handleFindChange = useCallback((value: string) => {
+      setFindQuery(value);
+      const addon = searchAddonRef.current;
+      if (!addon) return;
+      if (!value) {
+        addon.clearDecorations();
+      } else {
+        addon.findNext(value, { incremental: true });
+      }
+    }, []);
+
+    useEffect(() => {
+      const handleFindShortcut = (e: KeyboardEvent) => {
+        if (isNativeTextInputTarget(e.target)) return;
+        if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.key.toLowerCase() !== 'f') return;
+        // Several terminals can be mounted at once; only the focused pane opens its find bar.
+        const terminal = terminalRef.current;
+        const active = document.activeElement;
+        if (!terminal || !(active instanceof Node) || !terminal.contains(active)) return;
+        e.preventDefault();
+        setFindVisible(true);
+        requestAnimationFrame(() => {
+          findInputRef.current?.focus();
+          findInputRef.current?.select();
+        });
+      };
+      window.addEventListener('keydown', handleFindShortcut);
+      return () => window.removeEventListener('keydown', handleFindShortcut);
     }, []);
 
     const handleMobileKey = useCallback((data: string) => {
@@ -640,10 +700,13 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
       });
 
       const fitAddon = new FitAddon();
+      const searchAddon = new SearchAddon();
       const webLinksAddon = new WebLinksAddon();
 
       xterm.loadAddon(fitAddon);
+      xterm.loadAddon(searchAddon);
       xterm.loadAddon(webLinksAddon);
+      searchAddonRef.current = searchAddon;
 
       try {
         const webglAddon = new WebglAddon();
@@ -721,6 +784,22 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
         xterm.focus();
       };
       terminalScreen?.addEventListener('click', handleTerminalClick);
+
+      const handleTerminalMouseUp = () => {
+        if (!copyOnSelectRef.current) return;
+        // xterm finalizes the selection in its own mouseup handler; defer one
+        // microtask so the copy sees the completed selection.
+        queueMicrotask(() => {
+          const current = xtermRef.current;
+          if (current !== xterm) return;
+          const selection = current.getSelection();
+          if (!selection) return;
+          navigator.clipboard.writeText(selection).catch((err) => {
+            console.warn('[Terminal] Copy-on-select failed:', err);
+          });
+        });
+      };
+      terminalElement.addEventListener('mouseup', handleTerminalMouseUp);
 
       xterm.attachCustomKeyEventHandler((event: KeyboardEvent) => {
         if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'o') return false;
@@ -903,6 +982,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
       return () => {
         disposed = true;
         terminalScreen?.removeEventListener('click', handleTerminalClick);
+        terminalElement.removeEventListener('mouseup', handleTerminalMouseUp);
         resizeObserver?.disconnect();
         if (resizeAnimationFrame !== null) {
           cancelAnimationFrame(resizeAnimationFrame);
@@ -915,6 +995,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
         // the terminal, so no dangling RAF fires an IPC into a stale session.
         flushInputBatch(sessionId);
         fitAddonRef.current = null;
+        searchAddonRef.current = null;
         xtermRef.current = null;
         xterm.dispose();
       };
@@ -956,6 +1037,19 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
           </svg>
         ),
         onClick: () => { void handlePaste(); },
+      },
+      {
+        id: 'find',
+        label: 'Find',
+        shortcut: 'Ctrl+Shift+F',
+        icon: <Search className="w-4 h-4" />,
+        onClick: () => {
+          setFindVisible(true);
+          requestAnimationFrame(() => {
+            findInputRef.current?.focus();
+            findInputRef.current?.select();
+          });
+        },
       },
       { id: 'divider-edit', label: '', onClick: () => {}, divider: true },
       {
@@ -1010,6 +1104,55 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
                 </code>
               </div>
             ))}
+          </div>
+        )}
+
+        {findVisible && (
+          <div className="absolute right-2 top-2 z-30 flex items-center gap-1 rounded-md border border-tokyo-bg-hl bg-tokyo-bg-dark/95 px-1.5 py-1 shadow-lg">
+            <Search className="w-3.5 h-3.5 flex-shrink-0 text-tokyo-comment" />
+            <input
+              ref={findInputRef}
+              value={findQuery}
+              onChange={(e) => handleFindChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  runFind(e.shiftKey ? 'previous' : 'next');
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  closeFindBar();
+                }
+              }}
+              placeholder="Find"
+              aria-label="Find in terminal"
+              spellCheck={false}
+              className="w-40 min-w-0 bg-transparent font-mono text-xs text-tokyo-fg placeholder-tokyo-comment focus:outline-none"
+              autoFocus
+            />
+            <button
+              type="button"
+              onClick={() => runFind('previous')}
+              className="rounded p-0.5 text-tokyo-comment hover:bg-tokyo-bg-hl hover:text-tokyo-fg"
+              aria-label="Previous match"
+            >
+              <ChevronUp className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => runFind('next')}
+              className="rounded p-0.5 text-tokyo-comment hover:bg-tokyo-bg-hl hover:text-tokyo-fg"
+              aria-label="Next match"
+            >
+              <ChevronDown className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={closeFindBar}
+              className="rounded p-0.5 text-tokyo-comment hover:bg-tokyo-bg-hl hover:text-tokyo-fg"
+              aria-label="Close find bar"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 

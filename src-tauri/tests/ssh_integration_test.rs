@@ -16,6 +16,7 @@ fn fixture_path(name: &str) -> PathBuf {
 
 struct Fixture {
     client: SshClient,
+    output_tx: mpsc::Sender<Vec<u8>>,
     output: mpsc::Receiver<Vec<u8>>,
     store: Arc<FingerprintStore>,
     _directory: tempfile::TempDir,
@@ -40,10 +41,11 @@ impl Fixture {
             None,
         )?;
         let (sender, output) = mpsc::channel(64);
-        let mut client = SshClient::new(sender);
+        let mut client = SshClient::new();
         client.set_host_key_check(HostKeyCheck::new(store.clone(), &host, port));
         Ok(Self {
             client,
+            output_tx: sender,
             output,
             store,
             _directory: directory,
@@ -224,16 +226,20 @@ async fn excessive_exec_output_is_bounded_and_connection_survives() -> Result<()
 async fn pty_unicode_resize_large_output_and_exit() -> Result<()> {
     let mut fixture = Fixture::new("SSH_TEST_PORT", "host.pub")?;
     fixture.password().await?;
-    fixture
+    let shell_id = fixture
         .client
-        .open_shell(Some(PtyConfig {
-            cols: 101,
-            rows: 37,
-            ..Default::default()
-        }))
+        .open_shell(
+            Some(PtyConfig {
+                cols: 101,
+                rows: 37,
+                ..Default::default()
+            }),
+            fixture.output_tx.clone(),
+            SshClient::resolve_encoding("utf-8"),
+        )
         .await?;
-    fixture.client.resize_pty(113, 41).await?;
-    fixture.client.send_data(b"stty -echo; stty size; python3 -c \"print('x'*262144)\"; printf '\\nPTY_DONE\\n'; exit\n").await?;
+    fixture.client.resize_pty(shell_id, 113, 41).await?;
+    fixture.client.send_data(shell_id, b"stty -echo; stty size; python3 -c \"print('x'*262144)\"; printf '\\nPTY_DONE\\n'; exit\n").await?;
     let output = tokio::time::timeout(Duration::from_secs(15), async {
         let mut result = Vec::new();
         while let Some(chunk) = fixture.output.recv().await {
@@ -252,14 +258,22 @@ async fn pty_unicode_resize_large_output_and_exit() -> Result<()> {
     assert!(text.contains("41 113"));
     assert!(output.iter().filter(|&&byte| byte == b'x').count() >= 262144);
     tokio::time::timeout(Duration::from_secs(5), async {
-        while fixture.client.is_shell_open().await {
+        while fixture.client.is_shell_open(shell_id).await {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await?;
     assert!(fixture.client.is_connected().await);
-    fixture.client.open_shell(None).await?;
-    assert!(fixture.client.is_shell_open().await);
+    let second = fixture
+        .client
+        .open_shell(
+            None,
+            fixture.output_tx.clone(),
+            SshClient::resolve_encoding("utf-8"),
+        )
+        .await?;
+    assert!(fixture.client.is_shell_open(second).await);
+    assert_ne!(shell_id, second, "split shells get distinct channel ids");
     fixture.client.disconnect().await?;
     Ok(())
 }

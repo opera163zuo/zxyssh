@@ -610,6 +610,64 @@ pub async fn session_connect_saved(
     Ok(info)
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitSessionRequest {
+    pub session_id: String,
+    pub cols: Option<u32>,
+    pub rows: Option<u32>,
+}
+
+/// Open a second shell on an existing session's SSH connection (split pane).
+/// No re-authentication happens: the new session shares the parent's
+/// transport, host-key trust and jump-host tunnel.
+#[tauri::command]
+pub async fn session_split(
+    app: AppHandle,
+    manager: State<'_, Arc<SessionManager>>,
+    access_state: State<'_, Arc<SessionAccessState>>,
+    request: SplitSessionRequest,
+) -> Result<SessionInfo, String> {
+    if access_state.is_remote_session(&request.session_id).await {
+        return match ipc_send(IpcMessage::SplitSession {
+            session_id: request.session_id,
+            cols: request.cols,
+            rows: request.rows,
+        })
+        .await?
+        {
+            IpcMessage::SessionCreated { session_id } => {
+                start_remote_session_forwarder(
+                    app,
+                    session_id.clone(),
+                    access_state.inner().clone(),
+                );
+                fetch_remote_session(&session_id).await
+            }
+            IpcMessage::Error { message } => Err(message),
+            other => Err(format!(
+                "Unexpected IPC response while splitting session: {:?}",
+                other
+            )),
+        };
+    }
+
+    let pty_config = Some(PtyConfig {
+        term: "xterm-256color".to_string(),
+        cols: request.cols.unwrap_or(80),
+        rows: request.rows.unwrap_or(24),
+        pix_width: 0,
+        pix_height: 0,
+    });
+    let session = manager
+        .split_session(&request.session_id, pty_config)
+        .await
+        .map_err(|e| e.to_string())?;
+    let info = session.get_info().await;
+    ensure_session_output_forwarder(app, session).await;
+    Ok(info)
+}
+
 /// Kill a specific session by ID
 #[tauri::command]
 pub async fn session_kill(

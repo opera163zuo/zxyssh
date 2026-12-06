@@ -57,8 +57,7 @@ async fn presented_key(
     host: &str,
     port: u16,
 ) -> Result<(String, String)> {
-    let (output_tx, _output_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
-    let mut client = SshClient::new(output_tx);
+    let mut client = SshClient::new();
     client.set_host_key_check(HostKeyCheck::new(store.clone(), host.to_string(), port));
 
     match client.connect_handshake(host, port).await {

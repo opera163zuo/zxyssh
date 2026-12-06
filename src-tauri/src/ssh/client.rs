@@ -1,8 +1,10 @@
 use anyhow::{anyhow, Context, Result};
+use encoding_rs::{Encoding, UTF_8};
 use log::{debug, error, info, warn};
 use russh::keys::{decode_secret_key, key::PrivateKeyWithHashAlg, HashAlg, PublicKeyOrCertificate};
 use russh::*;
 use russh_sftp::client::SftpSession;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, Mutex};
@@ -31,31 +33,32 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(300);
 /// TCP connect timeout for the handshake-only host-key probe.
 const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Default)]
-struct ShellReader(StdMutex<Option<tokio::task::JoinHandle<()>>>);
-impl ShellReader {
-    fn abort(&self) {
-        if let Ok(mut task) = self.0.lock() {
-            if let Some(task) = task.take() {
-                task.abort();
-            }
-        }
-    }
+/// One interactively-attached shell channel on a shared connection.
+struct ShellChannel {
+    writer: ChannelWriteHalf<client::Msg>,
+    reader: tokio::task::JoinHandle<()>,
+    /// Character set negotiated for this shell (PTY data only).
+    encoding: &'static Encoding,
 }
-impl Drop for ShellReader {
+
+/// All shells opened on one SSH connection, keyed by SSH channel id.
+#[derive(Default)]
+struct ShellRegistry {
+    shells: HashMap<u32, ShellChannel>,
+}
+impl Drop for ShellRegistry {
     fn drop(&mut self) {
-        self.abort();
+        for shell in self.shells.values() {
+            shell.reader.abort();
+        }
     }
 }
 
 #[derive(Clone)]
 pub struct SshClient {
-    shell_reader: Arc<ShellReader>,
+    /// Terminal shells multiplexed over this connection (one per split pane).
+    shells: Arc<Mutex<ShellRegistry>>,
     session: Arc<Mutex<Option<client::Handle<ClientHandler>>>>,
-    channel: Arc<Mutex<Option<ChannelWriteHalf<client::Msg>>>>,
-    output_tx: mpsc::Sender<Vec<u8>>,
-    /// The channel ID of the shell channel - only data from this channel should go to the terminal
-    shell_channel_id: Arc<Mutex<Option<ChannelId>>>,
     /// Captured server key from the most recent connection attempt
     server_key: Arc<Mutex<Option<ServerKeyInfo>>>,
     /// Host-key verification policy (TOFU). None = fail closed.
@@ -203,17 +206,20 @@ impl SshClient {
     const EXEC_CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
     const EXEC_WAIT_TICK: Duration = Duration::from_millis(250);
 
-    pub fn new(output_tx: mpsc::Sender<Vec<u8>>) -> Self {
+    pub fn new() -> Self {
         Self {
-            shell_reader: Arc::new(ShellReader::default()),
+            shells: Arc::new(Mutex::new(ShellRegistry::default())),
             session: Arc::new(Mutex::new(None)),
-            channel: Arc::new(Mutex::new(None)),
-            output_tx,
-            shell_channel_id: Arc::new(Mutex::new(None)),
             server_key: Arc::new(Mutex::new(None)),
             host_key_check: None,
             host_key_rejection: Arc::new(StdMutex::new(None)),
         }
+    }
+
+    /// Resolve a stored charset label to an encoder/decoder. Unknown labels
+    /// fall back to UTF-8 so a bad value can never break a connection.
+    pub fn resolve_encoding(label: &str) -> &'static Encoding {
+        Encoding::for_label(label.trim().as_bytes()).unwrap_or(UTF_8)
     }
 
     /// Attach the host-key verification policy (which store to consult and
@@ -356,11 +362,6 @@ impl SshClient {
             .await;
 
         Ok(key_info)
-    }
-
-    /// Get a clone of the channel Arc for sharing with other tasks
-    pub fn channel_handle(&self) -> Arc<Mutex<Option<ChannelWriteHalf<client::Msg>>>> {
-        self.channel.clone()
     }
 
     /// Get the SSH session handle Arc for tunnel/forwarding use
@@ -530,20 +531,15 @@ impl SshClient {
 
     pub async fn disconnect(&mut self) -> Result<()> {
         info!("[SSH] Disconnecting...");
-        self.shell_reader.abort();
-        // Clear the shell channel ID first
+        // Stop every shell reader and close every shell channel on this
+        // connection (split panes share the connection).
         {
-            let mut shell_id_guard = self.shell_channel_id.lock().await;
-            *shell_id_guard = None;
-        }
-
-        // Close the channel
-        {
-            let mut channel_guard = self.channel.lock().await;
-            if let Some(channel) = channel_guard.take() {
-                debug!("[SSH] Closing channel with EOF");
-                let _ = channel.eof().await;
-                let _ = channel.close().await;
+            let mut guard = self.shells.lock().await;
+            for (shell_id, shell) in guard.shells.drain() {
+                debug!("[SSH] Closing shell channel {}", shell_id);
+                shell.reader.abort();
+                let _ = shell.writer.eof().await;
+                let _ = shell.writer.close().await;
             }
         }
 
@@ -567,8 +563,19 @@ impl SshClient {
             .is_some_and(|session| !session.is_closed())
     }
 
-    pub async fn is_shell_open(&self) -> bool {
-        self.shell_channel_id.lock().await.is_some() && self.is_connected().await
+    /// Whether the given shell channel is still registered on this connection.
+    pub async fn is_shell_open(&self, shell_id: u32) -> bool {
+        self.shells.lock().await.shells.contains_key(&shell_id)
+    }
+
+    /// Number of shells currently open on this connection.
+    pub async fn shell_count(&self) -> usize {
+        self.shells.lock().await.shells.len()
+    }
+
+    /// Whether `other` drives the same underlying SSH connection.
+    pub fn same_connection(&self, other: &SshClient) -> bool {
+        Arc::ptr_eq(&self.shells, &other.shells)
     }
 
     async fn session_channel(&self) -> Result<Channel<client::Msg>> {
@@ -602,9 +609,16 @@ impl SshClient {
         .with_context(|| format!("Server did not acknowledge {operation}"))?
     }
 
-    /// Split the PTY into a writer and a continuously consumed message stream.
-    pub async fn open_shell(&mut self, pty_config: Option<PtyConfig>) -> Result<()> {
-        anyhow::ensure!(self.channel.lock().await.is_none(), "Shell already opened");
+    /// Open an additional interactive shell on this connection and route its
+    /// PTY output to `output_tx`. The PTY stream is transcoded from `encoding`
+    /// to UTF-8; input is transcoded back on the way to the server. Returns the
+    /// shell channel id used to target later send/resize/close calls.
+    pub async fn open_shell(
+        &mut self,
+        pty_config: Option<PtyConfig>,
+        output_tx: mpsc::Sender<Vec<u8>>,
+        encoding: &'static Encoding,
+    ) -> Result<u32> {
         let mut channel = self
             .session_channel()
             .await
@@ -631,18 +645,29 @@ impl SshClient {
             let _ = channel.close().await;
             return Err(error);
         }
-        let channel_id = channel.id();
-        *self.shell_channel_id.lock().await = Some(channel_id);
+        let channel_id = channel.id().number();
         let (mut reader, writer) = channel.split();
-        *self.channel.lock().await = Some(writer);
-        let output = self.output_tx.clone();
-        let identity = self.shell_channel_id.clone();
-        let channel_state = self.channel.clone();
+        // The reader task removes its own shell entry when the channel dies.
+        // It only holds a Weak reference so it cannot keep the connection's
+        // registry alive after every SshClient clone is dropped.
+        let registry = Arc::downgrade(&self.shells);
         let task = tokio::spawn(async move {
+            let mut decoder = encoding.new_decoder();
+            let mut decoded = String::new();
             while let Some(message) = reader.wait().await {
                 match message {
                     ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                        if output.send(data.to_vec()).await.is_err() {
+                        let payload = if encoding == UTF_8 {
+                            data.to_vec()
+                        } else {
+                            decoded.clear();
+                            let _ = decoder.decode_to_string(data.as_ref(), &mut decoded, false);
+                            if decoded.is_empty() {
+                                continue;
+                            }
+                            decoded.as_bytes().to_vec()
+                        };
+                        if output_tx.send(payload).await.is_err() {
                             break;
                         }
                     }
@@ -650,50 +675,71 @@ impl SshClient {
                     _ => (),
                 }
             }
-            let mut current = identity.lock().await;
-            if *current == Some(channel_id) {
-                *channel_state.lock().await = None;
-                *current = None;
+            if let Some(registry) = registry.upgrade() {
+                registry.lock().await.shells.remove(&channel_id);
             }
         });
-        *self
-            .shell_reader
-            .0
-            .lock()
-            .map_err(|_| anyhow!("Shell reader state unavailable"))? = Some(task);
-        Ok(())
+        let mut registry = self.shells.lock().await;
+        registry.shells.insert(
+            channel_id,
+            ShellChannel {
+                writer,
+                reader: task,
+                encoding,
+            },
+        );
+        Ok(channel_id)
     }
 
-    /// Send data to the SSH shell stdin
-    pub async fn send_data(&self, data: &[u8]) -> Result<()> {
-        debug!("[SSH] Sending {} bytes to shell", data.len());
-        let channel_guard = self.channel.lock().await;
-        let channel = channel_guard.as_ref().ok_or_else(|| {
-            warn!("[SSH] Cannot send data: shell not opened");
+    /// Send data to one shell's stdin, transcoding UTF-8 input to the shell's
+    /// charset when it differs.
+    pub async fn send_data(&self, shell_id: u32, data: &[u8]) -> Result<()> {
+        debug!("[SSH] Sending {} bytes to shell {}", data.len(), shell_id);
+        let registry = self.shells.lock().await;
+        let shell = registry.shells.get(&shell_id).ok_or_else(|| {
+            warn!("[SSH] Cannot send data: shell {} not open", shell_id);
             anyhow!("Shell not opened")
         })?;
-
-        channel
-            .data(data)
+        let payload = if shell.encoding == UTF_8 {
+            std::borrow::Cow::Borrowed(data)
+        } else {
+            let text = String::from_utf8_lossy(data).into_owned();
+            std::borrow::Cow::Owned(shell.encoding.encode(&text).0.into_owned())
+        };
+        shell
+            .writer
+            .data(payload.as_ref())
             .await
             .with_context(|| "Failed to send data to shell")?;
         Ok(())
     }
 
-    /// Resize the PTY window
-    pub async fn resize_pty(&self, cols: u32, rows: u32) -> Result<()> {
-        debug!("[SSH] Resizing PTY to {}x{}", cols, rows);
-        let channel_guard = self.channel.lock().await;
-        let channel = channel_guard.as_ref().ok_or_else(|| {
-            warn!("[SSH] Cannot resize: shell not opened");
+    /// Resize one shell's PTY window.
+    pub async fn resize_pty(&self, shell_id: u32, cols: u32, rows: u32) -> Result<()> {
+        debug!("[SSH] Resizing shell {} PTY to {}x{}", shell_id, cols, rows);
+        let registry = self.shells.lock().await;
+        let shell = registry.shells.get(&shell_id).ok_or_else(|| {
+            warn!("[SSH] Cannot resize: shell {} not open", shell_id);
             anyhow!("Shell not opened")
         })?;
 
-        channel
+        shell
+            .writer
             .window_change(cols, rows, 0, 0)
             .await
             .with_context(|| "Failed to resize PTY")?;
         Ok(())
+    }
+
+    /// Close one shell channel without touching the shared connection.
+    pub async fn close_shell(&self, shell_id: u32) {
+        let mut registry = self.shells.lock().await;
+        if let Some(shell) = registry.shells.remove(&shell_id) {
+            debug!("[SSH] Closing shell channel {}", shell_id);
+            shell.reader.abort();
+            let _ = shell.writer.eof().await;
+            let _ = shell.writer.close().await;
+        }
     }
 
     /// Open an SFTP subsystem session on a new channel.

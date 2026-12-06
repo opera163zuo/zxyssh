@@ -34,6 +34,8 @@ All feature, fix and documentation PRs target `dev`, the default integration bra
 - `client::Handle<H>` and `Channel<S>` are **NOT Clone**
 - Handle sharing: wrap in `Arc<tokio::sync::Mutex<Option<Handle>>>`
 - Channel I/O: use `channel.into_stream()` → `tokio::io::split()` for bidirectional data
+- One SSH connection can carry several terminal shells: `SshClient` keeps a shell registry keyed by `ChannelId::number()`, and every send/resize/close targets a shell id (`Session::shell_id`). Split panes share the parent's transport, host-key trust and jump tunnel; only the session that closes the last shell tears the transport down (`manager.split_session`).
+- Terminal charsets are per server (`servers.encoding`): `open_shell` decodes PTY output with a streaming decoder and `send_data` re-encodes input, while exec/SFTP stay UTF-8.
 
 ### Frontend → Backend Communication
 - All Tauri calls go through `src/lib/tauri.ts` → `safeInvoke<T>(command, args)`

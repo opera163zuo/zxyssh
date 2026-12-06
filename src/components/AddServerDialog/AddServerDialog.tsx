@@ -5,6 +5,7 @@ import { useServerStore } from '../../stores/serverStore';
 import { safeInvoke } from '../../lib/tauri';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { useSshKeyPicker, getFileName } from '../../hooks/useSshKeyPicker';
+import { CHARSET_OPTIONS } from '../../lib/charsets';
 
 interface AddServerDialogProps {
   isOpen: boolean;
@@ -26,6 +27,7 @@ const INITIAL_FORM_DATA = {
   jumpHostId: '',
   agentForwarding: false,
   postLoginCommand: '',
+  encoding: 'utf-8',
 };
 
 export function AddServerDialog({ isOpen, onClose }: AddServerDialogProps) {
@@ -112,6 +114,7 @@ export function AddServerDialog({ isOpen, onClose }: AddServerDialogProps) {
         jump_host_id: formData.jumpHostId || undefined,
         agent_forwarding: formData.agentForwarding,
         post_login_command: formData.postLoginCommand.trim() || undefined,
+        encoding: formData.encoding,
       });
 
       // Credentials entered during server creation are saved automatically on
@@ -519,6 +522,30 @@ export function AddServerDialog({ isOpen, onClose }: AddServerDialogProps) {
               </select>
               <p className="mt-1 text-xs text-tokyo-comment">
                 Connect through another server (requires saved credentials on jump host)
+              </p>
+            </div>
+
+            {/* Terminal charset */}
+            <div>
+              <label className="block text-sm font-medium text-tokyo-fg mb-1">
+                Terminal Charset
+              </label>
+              <select
+                value={formData.encoding}
+                onChange={(e) => handleChange('encoding', e.target.value)}
+                className={cn(
+                  'w-full px-3 py-2 rounded-md',
+                  'bg-tokyo-bg border border-tokyo-bg-hl',
+                  'text-tokyo-fg',
+                  'focus:outline-none focus:ring-1 focus:ring-tokyo-blue focus:border-tokyo-blue'
+                )}
+              >
+                {CHARSET_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-tokyo-comment">
+                For servers that do not use UTF-8; output is decoded and input re-encoded for the terminal.
               </p>
             </div>
 

@@ -5,6 +5,7 @@ import { useServerStore, isKeyAuthType, type Server, type AuthType, type UpdateS
 import { useSshKeyPicker } from '../../hooks/useSshKeyPicker';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { safeInvoke } from '../../lib/tauri';
+import { CHARSET_OPTIONS } from '../../lib/charsets';
 
 interface EditServerDialogProps {
   isOpen: boolean;
@@ -30,6 +31,7 @@ export function EditServerDialog({ isOpen, server, onClose }: EditServerDialogPr
     jumpHostId: '',
     agentForwarding: false,
     postLoginCommand: '',
+    encoding: 'utf-8',
   });
 
   const [localError, setLocalError] = useState<string | null>(null);
@@ -69,6 +71,7 @@ export function EditServerDialog({ isOpen, server, onClose }: EditServerDialogPr
         jumpHostId: server.jump_host_id || '',
         agentForwarding: server.agent_forwarding || false,
         postLoginCommand: server.post_login_command || '',
+        encoding: (server.encoding || 'utf-8').toLowerCase(),
       });
     }
   }, [isOpen, server, reset]);
@@ -128,6 +131,7 @@ export function EditServerDialog({ isOpen, server, onClose }: EditServerDialogPr
         jump_host_id: formData.jumpHostId || null,
         agent_forwarding: formData.agentForwarding,
         post_login_command: formData.postLoginCommand.trim() || null,
+        encoding: formData.encoding,
         ...(Object.keys(credentials).length ? { credentials } : {}),
       });
 
@@ -350,6 +354,28 @@ export function EditServerDialog({ isOpen, server, onClose }: EditServerDialogPr
                   ))
                 }
               </select>
+            </div>
+
+            {/* Terminal charset */}
+            <div>
+              <label className="block text-sm font-medium text-tokyo-fg mb-1">Terminal Charset</label>
+              <select
+                value={formData.encoding}
+                onChange={(e) => handleChange('encoding', e.target.value)}
+                className={cn(
+                  'w-full px-3 py-2 rounded-md',
+                  'bg-tokyo-bg border border-tokyo-bg-hl text-tokyo-fg',
+                  'focus:outline-none focus:ring-1 focus:ring-tokyo-blue'
+                )}
+              >
+                {(CHARSET_OPTIONS.some((option) => option.value === formData.encoding)
+                  ? CHARSET_OPTIONS
+                  : [{ value: formData.encoding, label: formData.encoding }, ...CHARSET_OPTIONS]
+                ).map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-tokyo-comment">Applies on the next connection.</p>
             </div>
 
             {/* Agent Forwarding */}

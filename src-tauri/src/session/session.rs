@@ -38,6 +38,9 @@ pub struct Session {
     // SSH client for this session
     ssh_client: Arc<Mutex<Option<SshClient>>>,
 
+    // Shell channel this session drives on that (possibly shared) connection
+    shell_id: Arc<RwLock<Option<u32>>>,
+
     // Channel for sending input to SSH
     input_tx: mpsc::Sender<Vec<u8>>,
 
@@ -71,6 +74,7 @@ impl Session {
             state: Arc::new(RwLock::new(SessionState::Connecting)),
             created_at: Utc::now().timestamp(),
             ssh_client: Arc::new(Mutex::new(None)),
+            shell_id: Arc::new(RwLock::new(None)),
             input_tx,
             output_tx,
             output_replay: Arc::new(Mutex::new(OutputReplayBuffer::default())),
@@ -94,10 +98,16 @@ impl Session {
         self.client_count().await == 0 && self.idle_for().await >= max_idle
     }
 
-    /// Set the SSH client for this session
-    pub async fn set_ssh_client(&self, client: SshClient) {
+    /// Set the SSH client and the shell channel this session drives on it.
+    pub async fn set_ssh_client(&self, client: SshClient, shell_id: u32) {
+        *self.shell_id.write().await = Some(shell_id);
         let mut ssh_guard = self.ssh_client.lock().await;
         *ssh_guard = Some(client);
+    }
+
+    /// The shell channel this session drives, if its connection is established.
+    pub async fn shell_id(&self) -> Option<u32> {
+        *self.shell_id.read().await
     }
 
     /// Get a reference to the output broadcast sender
@@ -115,7 +125,11 @@ impl Session {
         if state == SessionState::Connected {
             let client = self.get_ssh_client().await;
             if let Some(client) = client {
-                if !client.is_shell_open().await {
+                let shell_open = match self.shell_id().await {
+                    Some(shell_id) => client.is_shell_open(shell_id).await,
+                    None => false,
+                };
+                if !shell_open {
                     return SessionState::Disconnected;
                 }
             }
@@ -193,11 +207,15 @@ impl Session {
         *self.client_count.read().await
     }
 
-    /// Send data to the SSH shell
+    /// Send data to this session's shell
     pub async fn write_to_ssh(&self, data: &[u8]) -> Result<()> {
+        let shell_id = self
+            .shell_id()
+            .await
+            .ok_or_else(|| anyhow::anyhow!("Shell not opened"))?;
         let ssh_guard = self.ssh_client.lock().await;
         if let Some(ref client) = *ssh_guard {
-            client.send_data(data).await?;
+            client.send_data(shell_id, data).await?;
         } else {
             return Err(anyhow::anyhow!("SSH client not connected"));
         }
@@ -206,11 +224,15 @@ impl Session {
         Ok(())
     }
 
-    /// Resize the PTY
+    /// Resize this session's PTY
     pub async fn resize_pty(&self, cols: u32, rows: u32) -> Result<()> {
+        let shell_id = self
+            .shell_id()
+            .await
+            .ok_or_else(|| anyhow::anyhow!("Shell not opened"))?;
         let ssh_guard = self.ssh_client.lock().await;
         if let Some(ref client) = *ssh_guard {
-            client.resize_pty(cols, rows).await?;
+            client.resize_pty(shell_id, cols, rows).await?;
         } else {
             return Err(anyhow::anyhow!("SSH client not connected"));
         }
@@ -219,14 +241,25 @@ impl Session {
         Ok(())
     }
 
-    /// Disconnect the SSH session
+    /// Disconnect this session. Split sessions share one SSH connection, so
+    /// only the session that closes the last shell tears the transport down.
     pub async fn disconnect(&self) -> Result<()> {
         // Always retire the client, including when the transport has already
         // failed. Do not hold the session lock during network teardown.
         let client = self.ssh_client.lock().await.take();
+        let shell_id = self.shell_id.write().await.take();
         self.set_state(SessionState::Disconnected).await;
         match client {
-            Some(mut client) => client.disconnect().await,
+            Some(mut client) => {
+                if let Some(shell_id) = shell_id {
+                    client.close_shell(shell_id).await;
+                }
+                if client.shell_count().await == 0 {
+                    client.disconnect().await
+                } else {
+                    Ok(())
+                }
+            }
             None => Ok(()),
         }
     }

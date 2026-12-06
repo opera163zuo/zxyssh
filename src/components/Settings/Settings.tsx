@@ -6,6 +6,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useFingerprintStore } from '../../stores/fingerprintStore';
 import { useUpdateStore } from '../../stores/updateStore';
 import { useRuntimeCapabilitiesStore } from '../../stores/runtimeCapabilitiesStore';
+import { useTerminalPreferencesStore } from '../../stores/terminalPreferencesStore';
 import { AgentPairingPanel } from '../AgentPairingPanel';
 import {
   Globe,
@@ -18,6 +19,7 @@ import {
   FolderOpen,
   Bot,
   RefreshCw,
+  SquareTerminal,
 } from 'lucide-react';
 
 // ============================================================================
@@ -223,6 +225,7 @@ export function Settings() {
   } = useUpdateStore();
   const runtimeCapabilities = useRuntimeCapabilitiesStore((state) => state.capabilities);
   const loadRuntimeCapabilities = useRuntimeCapabilitiesStore((state) => state.load);
+  const { copyOnSelect, setCopyOnSelect } = useTerminalPreferencesStore();
 
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [uploadExcludeText, setUploadExcludeText] = useState(
@@ -325,6 +328,19 @@ export function Settings() {
             ]}
             onChange={(lang) => i18n.changeLanguage(lang)}
           />
+        </SettingRow>
+      </SettingsSection>
+
+      {/* ================================================================== */}
+      {/* Terminal Section */}
+      {/* ================================================================== */}
+      <SettingsSection
+        icon={<SquareTerminal className="w-5 h-5" />}
+        title={t('settings.terminal')}
+        description={t('settings.terminalDesc')}
+      >
+        <SettingRow label={t('settings.copyOnSelect')} description={t('settings.copyOnSelectDesc')}>
+          <Toggle checked={copyOnSelect} onChange={setCopyOnSelect} />
         </SettingRow>
       </SettingsSection>
 

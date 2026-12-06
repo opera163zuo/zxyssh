@@ -41,6 +41,8 @@ You should not need AI just to remember a flag. Built-in completion suggests com
 
 Terminal rendering uses xterm.js, a WebGL renderer where available, and batched input/output paths to reduce UI overhead. These are responsiveness choices, not a claim that zxySSH makes the SSH network faster.
 
+Terminal conveniences stay on the same connection: **⌘/Ctrl+Shift+F** searches the scrollback, a tab can open another shell beside or below it without a second SSH handshake, and copy-on-select (off by default) copies a finished selection to the clipboard. Sites that are not UTF-8 — GBK, GB18030, Big5, Shift_JIS, EUC-JP and others — pick their charset per site, so terminal output is decoded and keystrokes re-encoded while SFTP transfers remain byte-exact.
+
 ## Find a connection without remembering an address
 
 The site tree and connection launcher bring **SSH and local shells** into one place. Search your saved servers, switch between compact lists and cards, and organize targets with nested groups. A status dot marks the sites that already have a session, and a separate new-session action helps distinguish “return to my work” from “open another connection.”

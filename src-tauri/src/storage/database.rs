@@ -195,6 +195,7 @@ impl Database {
             "ALTER TABLE servers ADD COLUMN jump_host_id TEXT",
             "ALTER TABLE servers ADD COLUMN post_login_command TEXT",
             "ALTER TABLE servers ADD COLUMN agent_forwarding INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE servers ADD COLUMN encoding TEXT NOT NULL DEFAULT 'utf-8'",
         ];
         for sql in &migrations {
             let _ = conn.execute(sql, []);
@@ -293,8 +294,8 @@ impl Database {
         tx.execute(
             r#"INSERT INTO servers
                (id, name, host, port, username, auth_type, credential_id, group_id, tags, created_at, updated_at,
-                jump_host_id, post_login_command, agent_forwarding)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"#,
+                jump_host_id, post_login_command, agent_forwarding, encoding)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"#,
             rusqlite::params![
                 server.id,
                 server.name,
@@ -310,6 +311,7 @@ impl Database {
                 server.jump_host_id,
                 server.post_login_command,
                 server.agent_forwarding as i32,
+                server.encoding,
             ],
         )?;
 
@@ -421,7 +423,8 @@ impl Database {
             r#"UPDATE servers SET
                name = ?2, host = ?3, port = ?4, username = ?5, auth_type = ?6,
                credential_id = ?7, group_id = ?8, tags = ?9, updated_at = ?10,
-               jump_host_id = ?11, post_login_command = ?12, agent_forwarding = ?13
+               jump_host_id = ?11, post_login_command = ?12, agent_forwarding = ?13,
+               encoding = ?14
                WHERE id = ?1"#,
             rusqlite::params![
                 server.id,
@@ -437,6 +440,7 @@ impl Database {
                 server.jump_host_id,
                 server.post_login_command,
                 server.agent_forwarding as i32,
+                server.encoding,
             ],
         )?;
         tx.commit()?;
@@ -464,6 +468,9 @@ impl Database {
 
         // New columns may not exist in older databases, use unwrap_or_default
         let agent_forwarding_int: i32 = row.get(13).unwrap_or(0);
+        let encoding: String = row
+            .get(14)
+            .unwrap_or_else(|_| crate::storage::models::default_encoding());
 
         Ok(Server {
             id: row.get(0)?,
@@ -480,6 +487,7 @@ impl Database {
             jump_host_id: row.get(11).unwrap_or(None),
             post_login_command: row.get(12).unwrap_or(None),
             agent_forwarding: agent_forwarding_int != 0,
+            encoding,
         })
     }
 }
@@ -1803,6 +1811,7 @@ mod tests {
             jump_host_id: None,
             post_login_command: None,
             agent_forwarding: false,
+            encoding: "utf-8".into(),
         };
         db.server_add(&mut server).unwrap();
         server
@@ -1922,6 +1931,7 @@ mod tests {
             jump_host_id: None,
             post_login_command: None,
             agent_forwarding: false,
+            encoding: "utf-8".into(),
         };
 
         db.server_add(&mut server).unwrap();
@@ -1993,6 +2003,7 @@ mod tests {
             jump_host_id: None,
             post_login_command: None,
             agent_forwarding: false,
+            encoding: "utf-8".into(),
         };
         let mut server_b = Server {
             name: "history-b".to_string(),
@@ -2061,6 +2072,7 @@ mod tests {
             jump_host_id: None,
             post_login_command: None,
             agent_forwarding: false,
+            encoding: "utf-8".into(),
         };
 
         let mut server2 = Server {
@@ -2078,6 +2090,7 @@ mod tests {
             jump_host_id: None,
             post_login_command: None,
             agent_forwarding: false,
+            encoding: "utf-8".into(),
         };
 
         db.server_add(&mut server1).unwrap();

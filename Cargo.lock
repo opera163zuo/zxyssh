@@ -7617,6 +7617,7 @@ dependencies = [
  "base64 0.21.7",
  "chrono",
  "directories",
+ "encoding_rs",
  "env_logger",
  "glob",
  "ignore",

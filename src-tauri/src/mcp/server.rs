@@ -981,6 +981,7 @@ async fn tool_server_add(state: &McpState, args: &Value) -> Result<String, Strin
         jump_host_id: None,
         post_login_command: None,
         agent_forwarding: false,
+        encoding: crate::storage::models::default_encoding(),
     };
 
     state

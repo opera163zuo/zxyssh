@@ -56,6 +56,8 @@ import {
   pruneLeaves,
   getLeaves,
   countLeaves,
+  addPane,
+  MAX_TERMINAL_PANES,
 } from './lib/mosaicTree';
 
 const Settings = lazy(() => import('./components/Settings').then((mod) => ({ default: mod.Settings })));
@@ -84,6 +86,7 @@ function App() {
     fetchSessions,
     syncRemoteSessions,
     createLocalShellSession,
+    splitSession,
   } = useSessionStore();
   const { currentView, goToMain, goToSettings } = useNavigationStore();
   const { warning: notifyWarning, error: notifyError } = useNotificationStore();
@@ -542,6 +545,28 @@ function App() {
     });
   }, []);
 
+  const handleSplitSession = useCallback(async (session: Session, direction: 'row' | 'column') => {
+    if (countLeaves(treeRef.current) >= MAX_TERMINAL_PANES) {
+      notifyWarning(t('session.splitLimitTitle'), t('session.splitLimitMessage'));
+      return;
+    }
+    const parentPane = sessionPaneId(session.id);
+    const child = await splitSession(session.id);
+    if (!child) return;
+    const childPane = sessionPaneId(child.id);
+    setMosaicTree((current) => {
+      const leaves = getLeaves(current);
+      const target = leaves.includes(parentPane)
+        ? parentPane
+        : focusedPaneRef.current && leaves.includes(focusedPaneRef.current)
+          ? focusedPaneRef.current
+          : leaves[0] ?? null;
+      focusedPaneRef.current = childPane;
+      return target ? addPane(current, target, childPane, direction) : childPane;
+    });
+    handleConnected(child.id);
+  }, [handleConnected, notifyWarning, splitSession, t]);
+
   const handleSaveLayout = useCallback(async () => {
     if (!workspaceReady) return;
     try {
@@ -684,6 +709,7 @@ function App() {
               onNewSession={handleNewSession}
               onReconnectSession={handleReconnectSession}
               onOpenSessionInWindow={handleOpenSessionInWindow}
+              onSplitSession={(session, direction) => { void handleSplitSession(session, direction); }}
               onSaveLayout={() => { void handleSaveLayout(); }}
               rightActions={(
                 <WorkspaceToolbar
