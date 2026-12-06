@@ -121,8 +121,8 @@ jobs:
       - name: Rust toolchain
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
           rustup target add "$TARGET"
       - run: npm ci
       - name: Build Linux native CLI and desktop
@@ -156,8 +156,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
       - run: python scripts/package-source.py
       - uses: actions/upload-artifact@v4
         with:
