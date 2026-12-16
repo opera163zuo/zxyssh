@@ -201,6 +201,12 @@ fn record_host_key_rejection(
     }
 }
 
+impl Default for SshClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SshClient {
     const EXEC_COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
     const EXEC_CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -779,16 +785,13 @@ impl SshClient {
     }
 
     /// Like [`exec_command`] but optionally writes `stdin_data` to the channel's
-    /// stdin after starting the command, then signals EOF. Used by elevated
-    /// plugin actions to feed a sudo password to `sudo -S`.
+    /// stdin after starting the command, then signals EOF.
     pub async fn exec_command_with_stdin(
         &self,
         command: &str,
         stdin_data: Option<&str>,
     ) -> Result<String> {
         let result = self.exec_command_result(command, stdin_data).await?;
-        // Some appliances omit exit-status entirely. Preserve their output,
-        // but never hide an explicitly reported failure from legacy callers.
         if result.exit_code > 0 {
             let detail: String = result.output.chars().take(4096).collect();
             return Err(anyhow!(
@@ -798,6 +801,14 @@ impl SshClient {
             ));
         }
         Ok(result.output)
+    }
+
+    pub(crate) async fn exec_command_with_stdin_result(
+        &self,
+        command: &str,
+        stdin_data: Option<&str>,
+    ) -> Result<CommandResult> {
+        self.exec_command_result(command, stdin_data).await
     }
 
     pub async fn exec_command_result(
@@ -845,7 +856,7 @@ impl SshClient {
         // This is a non-interactive exec channel. Even without supplied input,
         // signal EOF so commands reading stdin do not wait until the timeout.
         if let Some(data) = stdin_data.filter(|data| !data.is_empty()) {
-            let payload = format!("{data}\n");
+            let payload = zeroize::Zeroizing::new(format!("{data}\n"));
             if let Err(error) = channel.data(payload.as_bytes()).await {
                 let _ = channel.close().await;
                 return Err(error).context("Failed to write command stdin");

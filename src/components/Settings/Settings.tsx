@@ -7,6 +7,7 @@ import { useFingerprintStore } from '../../stores/fingerprintStore';
 import { useUpdateStore } from '../../stores/updateStore';
 import { useRuntimeCapabilitiesStore } from '../../stores/runtimeCapabilitiesStore';
 import { useTerminalPreferencesStore } from '../../stores/terminalPreferencesStore';
+import { TerminalAppearanceSettings } from './TerminalAppearanceSettings';
 import { AgentPairingPanel } from '../AgentPairingPanel';
 import {
   Globe,
@@ -225,7 +226,7 @@ export function Settings() {
   } = useUpdateStore();
   const runtimeCapabilities = useRuntimeCapabilitiesStore((state) => state.capabilities);
   const loadRuntimeCapabilities = useRuntimeCapabilitiesStore((state) => state.load);
-  const { copyOnSelect, setCopyOnSelect } = useTerminalPreferencesStore();
+  const { copyOnSelect, setCopyOnSelect, commandBarEnabled, setCommandBarEnabled } = useTerminalPreferencesStore();
 
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [uploadExcludeText, setUploadExcludeText] = useState(
@@ -342,6 +343,10 @@ export function Settings() {
         <SettingRow label={t('settings.copyOnSelect')} description={t('settings.copyOnSelectDesc')}>
           <Toggle checked={copyOnSelect} onChange={setCopyOnSelect} />
         </SettingRow>
+        <SettingRow label={t('settings.commandBar')} description={t('settings.commandBarDesc')}>
+          <Toggle checked={commandBarEnabled} onChange={setCommandBarEnabled} />
+        </SettingRow>
+        <TerminalAppearanceSettings />
       </SettingsSection>
 
       {/* ================================================================== */}

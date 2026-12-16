@@ -120,9 +120,9 @@ async function saveUploadIgnoreConfig(config: UploadIgnoreConfig): Promise<Uploa
 // ============================================================================
 
 /**
- * Zustand store for what an operator can still tune. Terminal presentation and
- * the colour theme are fixed in code, so only the transfer ignore rules and the
- * read-only status fields live here.
+ * Zustand store for application settings that require backend persistence.
+ * Terminal presentation is managed separately by terminalPreferencesStore;
+ * transfer rules and read-only runtime status live here.
  */
 export const useSettingsStore = create<SettingsStore>((set, get) => ({
   // Initial state

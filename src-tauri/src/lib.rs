@@ -27,7 +27,6 @@ use commands::{
     agent_activity_list,
     clear_fingerprints,
     clear_sudo_credential,
-    clear_sudo_policy,
     credential_status,
     delete_fingerprint,
     delete_fingerprint_by_id,
@@ -77,7 +76,6 @@ use commands::{
     save_credential,
     save_fingerprint,
     save_sudo_credential,
-    save_sudo_policy,
     session_attach,
     session_connect,
     session_connect_saved,
@@ -106,6 +104,11 @@ use commands::{
     sftp_upload_directory,
     sftp_upload_file,
     sftp_write_file,
+    terminal_commands_get,
+    terminal_commands_save,
+    terminal_history_clear,
+    terminal_history_get,
+    terminal_history_record,
     update_server,
     verify_fingerprint,
     FingerprintState,
@@ -160,6 +163,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             commands::local_files::install_workspace_menu(app)?;
             if let Ok(cwd) = std::env::current_dir() {
@@ -327,6 +331,11 @@ pub fn run() {
             session_send_bytes,
             session_resize,
             session_split,
+            terminal_commands_get,
+            terminal_commands_save,
+            terminal_history_get,
+            terminal_history_record,
+            terminal_history_clear,
             session_attach,
             session_detach,
             session_exec_command,
@@ -342,10 +351,8 @@ pub fn run() {
             // Credential commands
             save_credential,
             clear_sudo_credential,
-            clear_sudo_policy,
             credential_status,
             save_sudo_credential,
-            save_sudo_policy,
             // Dialog commands
             pick_ssh_key_file,
             pick_files_for_upload,

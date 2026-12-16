@@ -4,17 +4,20 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
+import { LigaturesAddon } from '@xterm/addon-ligatures';
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
 import '@xterm/xterm/css/xterm.css';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useTerminalPreferencesStore } from '../../stores/terminalPreferencesStore';
 import { CompletionPopup, type CompletionItem } from './CompletionPopup';
-import { themeColors, xtermTheme } from './themeColors';
+import { themeColors } from './themeColors';
+import { getTerminalColorScheme, toXtermTheme } from './terminalThemes';
 import { MobileKeyBar } from './MobileKeyBar';
-import { useCompletion } from './useCompletion';
+import { recordCommandHistory, useCompletion } from './useCompletion';
 import { applyTrackedInput, getClickedInputPosition, getCursorMoveSequence } from './inputCursor';
 import { ContextMenu, type ContextMenuItem } from '../ContextMenu';
 import { flushInputBatch } from '../../lib/tauri';
+import { readText } from '@tauri-apps/plugin-clipboard-manager';
 
 type ConnectionStatus = 'initializing' | 'listening' | 'receiving' | 'error';
 
@@ -27,15 +30,42 @@ interface AgentTerminalInputEvent {
 }
 
 const AGENT_NOTICE_LIFETIME_MS = 12_000;
-
-/**
- * Fixed terminal presentation. The app ships one colour scheme and one set of
- * PTY aesthetics on purpose: an Agent drives these terminals, so a human's font
- * choice must never change what the Agent's own view of a session looks like.
- */
-const TERMINAL_FONT_SIZE = 14;
-const TERMINAL_FONT_FAMILY = 'JetBrains Mono, Menlo, Monaco, Consolas, monospace';
 const TERMINAL_SCROLLBACK_LINES = 10_000;
+
+const DEFAULT_APPEARANCE = {
+  fontFamily: 'JetBrains Mono, Menlo, Monaco, Consolas, monospace',
+  fontSize: 14,
+  lineHeight: 1,
+  fontWeight: 400,
+  themeId: 'paper-white',
+  backgroundFit: 'cover' as 'cover' | 'contain' | 'tile',
+  backgroundOpacity: 30,
+  backgroundDataUrl: null as string | null,
+};
+
+function terminalBackdropStyle(appearance: typeof DEFAULT_APPEARANCE): React.CSSProperties {
+  const background = getTerminalColorScheme(appearance.themeId).background;
+  if (!appearance.backgroundDataUrl) return { backgroundColor: background, backgroundImage: 'none' };
+  const overlay = colorWithOpacity(background, 1 - appearance.backgroundOpacity / 100);
+  return {
+    backgroundColor: background,
+    backgroundImage: `linear-gradient(${overlay}, ${overlay}), url("${appearance.backgroundDataUrl}")`,
+    backgroundSize: appearance.backgroundFit === 'tile' ? 'auto' : appearance.backgroundFit === 'contain' ? 'contain' : 'cover',
+    backgroundRepeat: appearance.backgroundFit === 'tile' ? 'repeat' : 'no-repeat',
+    backgroundPosition: 'center',
+  };
+}
+
+function colorWithOpacity(hex: string, opacity: number): string {
+  const normalized = hex.replace('#', '');
+  const channels = [0, 2, 4].map((index) => Number.parseInt(normalized.slice(index, index + 2), 16));
+  return `rgba(${channels[0]}, ${channels[1]}, ${channels[2]}, ${Math.min(1, Math.max(0, opacity))})`;
+}
+
+function makeTerminalTheme(themeId: string, backgroundDataUrl: string | null) {
+  const scheme = getTerminalColorScheme(themeId);
+  return { ...toXtermTheme(scheme), background: backgroundDataUrl ? 'rgba(0, 0, 0, 0)' : scheme.background };
+}
 
 function fitTerminalIfRenderable(fitAddon: FitAddon, terminalElement: HTMLElement | null): boolean {
   if (!terminalElement?.isConnected) return false;
@@ -188,7 +218,7 @@ export interface TerminalHandle {
   clear: () => void;
   focus: () => void;
   getDimensions: () => { cols: number; rows: number } | null;
-  sendCommand: (command: string) => void;
+  sendCommand: (command: string, execute?: boolean) => boolean;
 }
 
 export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
@@ -201,6 +231,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
     const [findVisible, setFindVisible] = useState(false);
     const [findQuery, setFindQuery] = useState('');
     const copyOnSelect = useTerminalPreferencesStore((state) => state.copyOnSelect);
+    const appearance = useTerminalPreferencesStore((state) => state.appearance);
     const copyOnSelectRef = useRef(copyOnSelect);
     useEffect(() => { copyOnSelectRef.current = copyOnSelect; }, [copyOnSelect]);
     const eventUnlistenRef = useRef<(() => void) | null>(null);
@@ -244,7 +275,9 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
     useEffect(() => { resizeForSessionRef.current = resizeSessionForSession; }, [resizeSessionForSession]);
     useEffect(() => { onDataRef.current = onData; }, [onData]);
     const [completionState, completionActions] = useCompletion(
-      serverId ? `server:${serverId}` : 'global'
+      sessionId
+        ? isLocalShell ? `local:${sessionId}` : serverId ? `server:${serverId}` : 'global'
+        : 'global'
     );
 
     const [contextMenu, setContextMenu] = useState({
@@ -291,15 +324,26 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
         }
         return null;
       },
-      sendCommand: (command: string) => {
+      sendCommand: (command: string, execute = true) => {
         const sid = sessionIdRef.current;
-        const normalized = command.trim();
-        if (!sid || !normalized) return;
-        sendInputForSessionRef.current(sid, `\x15${normalized}\r`);
-        inputBufferRef.current = '';
-        cursorPositionRef.current = 0;
+        if (!sid || !command) return false;
+        const terminal = xtermRef.current;
+        if (!terminal) return false;
+        if (execute) {
+          const payload = `${command.replace(/\r\n/g, '\n').replace(/\r/g, '\n')}\r`;
+          sendInputFastRef.current(sid, payload);
+          inputBufferRef.current = '';
+          cursorPositionRef.current = 0;
+          const scope = isLocalShell
+            ? `local:${sid}`
+            : serverIdRef.current ? `server:${serverIdRef.current}` : null;
+          if (scope) void recordCommandHistory(scope, command);
+        } else {
+          terminal.paste(command);
+        }
         completionActionsRef.current.hideCompletions();
         completionActionsRef.current.clearGhostText();
+        return true;
       },
     }), []);
 
@@ -331,7 +375,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
       if (!sid) return;
 
       try {
-        const text = await navigator.clipboard.readText();
+        const text = await readText();
         if (text) {
           const xterm = xtermRef.current;
           if (xterm) {
@@ -450,16 +494,11 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
           e.preventDefault();
           handleCopy();
         }
-
-        if ((e.ctrlKey || e.metaKey) && (e.key === 'v' || (e.shiftKey && e.key === 'V'))) {
-          e.preventDefault();
-          handlePaste();
-        }
       };
 
       window.addEventListener('keydown', handleKeyDown);
       return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [handleCopy, handlePaste]);
+    }, [handleCopy]);
 
     const handleCompletionSelect = useCallback((item: CompletionItem) => {
       const actions = completionActionsRef.current;
@@ -683,11 +722,16 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
       if (terminalInitializationFor !== sessionId || !terminalRef.current) return;
 
       const terminalElement = terminalRef.current;
-
+      const initialAppearance = useTerminalPreferencesStore.getState().appearance;
+      const appearanceRef = { current: initialAppearance };
       const xterm = new XTerm({
-        theme: xtermTheme,
-        fontSize: TERMINAL_FONT_SIZE,
-        fontFamily: TERMINAL_FONT_FAMILY,
+        allowTransparency: true,
+        theme: makeTerminalTheme(initialAppearance.themeId, initialAppearance.backgroundDataUrl),
+        fontSize: initialAppearance.fontSize,
+        fontFamily: initialAppearance.fontFamily,
+        fontWeight: initialAppearance.fontWeight as 300 | 400 | 500 | 600 | 700,
+        fontWeightBold: Math.min(900, Math.max(700, initialAppearance.fontWeight + 300)) as 700 | 800 | 900,
+        lineHeight: initialAppearance.lineHeight,
         cursorBlink: true,
         cursorStyle: 'block',
         scrollback: TERMINAL_SCROLLBACK_LINES,
@@ -708,10 +752,12 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
       xterm.loadAddon(webLinksAddon);
       searchAddonRef.current = searchAddon;
 
+      let webglAddon: WebglAddon | null = null;
       try {
-        const webglAddon = new WebglAddon();
+        webglAddon = new WebglAddon();
         webglAddon.onContextLoss(() => {
-          webglAddon.dispose();
+          webglAddon?.dispose();
+          webglAddon = null;
         });
         xterm.loadAddon(webglAddon);
       } catch {
@@ -719,11 +765,12 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
       }
 
       xterm.open(terminalElement);
+      const terminalScreenElement = xterm.element?.querySelector('.xterm-screen') as HTMLElement | null;
       xtermRef.current = xterm;
       fitAddonRef.current = fitAddon;
       fitTerminalIfRenderable(fitAddon, terminalElement);
 
-      const terminalScreen = xterm.element?.querySelector('.xterm-screen') as HTMLElement | null;
+      const terminalScreen = terminalScreenElement;
       const handleTerminalClick = (event: MouseEvent) => {
         const sid = sessionIdRef.current;
         const target = event.target instanceof Element ? event.target : null;
@@ -880,6 +927,12 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
         cursorPositionRef.current = trackedInput.cursor;
 
         if (data === '\r' || data === '\n') {
+          if (previousBuffer.trim()) {
+            const scope = isLocalShell
+              ? `local:${sessionIdRef.current ?? ''}`
+              : serverIdRef.current ? `server:${serverIdRef.current}` : null;
+            if (scope) void recordCommandHistory(scope, previousBuffer);
+          }
           compActions.hideCompletions();
           compActions.clearGhostText();
         } else if (data === '\x7f' || data === '\b') {
@@ -944,6 +997,70 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
         handleTerminalResize(cols, rows);
       });
 
+      let ligaturesAddon: LigaturesAddon | null = null;
+      const reloadRenderer = () => {
+        webglAddon?.dispose();
+        webglAddon = null;
+        try {
+          webglAddon = new WebglAddon();
+          webglAddon.onContextLoss(() => {
+            webglAddon?.dispose();
+            webglAddon = null;
+          });
+          xterm.loadAddon(webglAddon);
+        } catch {
+          console.info('[Terminal] WebGL not available after loading font features');
+        }
+      };
+      const loadLigatures = () => {
+        if (!initialAppearance.ligatures || ligaturesAddon) return;
+        try {
+          ligaturesAddon = new LigaturesAddon();
+          xterm.loadAddon(ligaturesAddon);
+          reloadRenderer();
+        } catch {
+          ligaturesAddon?.dispose();
+          ligaturesAddon = null;
+        }
+      };
+      loadLigatures();
+      const applyAppearance = (nextAppearance: typeof initialAppearance) => {
+        xterm.options.fontFamily = nextAppearance.fontFamily;
+        xterm.options.fontSize = nextAppearance.fontSize;
+        xterm.options.fontWeight = nextAppearance.fontWeight as 300 | 400 | 500 | 600 | 700;
+        xterm.options.fontWeightBold = Math.min(900, Math.max(700, nextAppearance.fontWeight + 300)) as 700 | 800 | 900;
+        xterm.options.lineHeight = nextAppearance.lineHeight;
+        xterm.options.theme = makeTerminalTheme(nextAppearance.themeId, nextAppearance.backgroundDataUrl);
+        if (nextAppearance.ligatures && ligaturesAddon === null) {
+          try {
+            ligaturesAddon = new LigaturesAddon();
+            xterm.loadAddon(ligaturesAddon);
+            reloadRenderer();
+          } catch {
+            ligaturesAddon?.dispose();
+            ligaturesAddon = null;
+          }
+        }
+        if (!nextAppearance.ligatures && ligaturesAddon !== null) {
+          ligaturesAddon.dispose();
+          ligaturesAddon = null;
+          reloadRenderer();
+        }
+        const backdrop = terminalBackdropStyle(nextAppearance);
+        terminalElement.style.backgroundColor = String(backdrop.backgroundColor ?? '');
+        terminalElement.style.backgroundImage = backdrop.backgroundImage ?? 'none';
+        terminalElement.style.backgroundSize = String(backdrop.backgroundSize ?? '');
+        terminalElement.style.backgroundRepeat = String(backdrop.backgroundRepeat ?? '');
+        terminalElement.style.backgroundPosition = String(backdrop.backgroundPosition ?? '');
+        if (fitAddonRef.current === fitAddon) fitTerminalIfRenderable(fitAddon, terminalElement);
+      };
+      const unsubscribeAppearance = useTerminalPreferencesStore.subscribe((state, previous) => {
+        if (state.appearance !== previous.appearance) {
+          appearanceRef.current = state.appearance;
+          applyAppearance(state.appearance);
+        }
+      });
+
       if (!sessionId) {
         xterm.writeln('\x1b[1;34mzxySSH Terminal\x1b[0m');
         xterm.writeln('\x1b[90mNo session - type to test local echo\x1b[0m');
@@ -991,6 +1108,8 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
         window.removeEventListener('resize', handleWindowResize);
         window.visualViewport?.removeEventListener('resize', handleWindowResize);
         window.visualViewport?.removeEventListener('scroll', handleWindowResize);
+        unsubscribeAppearance();
+        ligaturesAddon?.dispose();
         // Flush any buffered keystrokes for this session before tearing down
         // the terminal, so no dangling RAF fires an IPC into a stale session.
         flushInputBatch(sessionId);
@@ -1029,7 +1148,6 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
       {
         id: 'paste',
         label: 'Paste',
-        shortcut: 'Ctrl+V',
         icon: (
           <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none">
             <rect x="4" y="3" width="8" height="10" rx="1" stroke="currentColor" strokeWidth="1.3" />
@@ -1082,7 +1200,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
         <div
           ref={terminalRef}
           className="terminal-viewport w-full min-h-0 flex-1 relative overflow-hidden"
-          style={{ backgroundColor: `var(--tokyo-bg, ${themeColors.bg})` }}
+          style={terminalBackdropStyle(appearance)}
           onContextMenu={handleContextMenu}
         />
 

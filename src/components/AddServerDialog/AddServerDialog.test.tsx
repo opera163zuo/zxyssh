@@ -86,4 +86,28 @@ describe('AddServerDialog credential storage', () => {
       }),
     });
   });
+
+  it('saves a sudo password as the authorization for unrestricted Agent sudo', async () => {
+    render(<AddServerDialog isOpen onClose={() => {}} />);
+    fireEvent.change(screen.getByPlaceholderText('My Server'), {
+      target: { value: 'Production' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('192.168.1.1 or example.com'), {
+      target: { value: 'prod.example.com' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Enter password...'), {
+      target: { value: 'local-secret' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Optional server-side sudo password'), {
+      target: { value: 'sudo-secret' },
+    });
+    expect(screen.getByText('Saving this password authorizes every paired Agent with site access to run any non-interactive command as root on this server.'))
+      .toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Server' }));
+
+    await waitFor(() => expect(safeInvokeMock).toHaveBeenCalledWith('save_sudo_credential', {
+      request: { serverName: 'Production', password: 'sudo-secret' },
+    }));
+    expect(safeInvokeMock.mock.calls.filter(([command]) => String(command).includes('sudo_'))).toHaveLength(1);
+  });
 });

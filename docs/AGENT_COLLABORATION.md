@@ -26,11 +26,11 @@ If a reply is lost after input was sent, the client does not replay it. A transp
 
 ## Privileged commands through the service
 
-Each site can store a sudo password and an exact list of non-interactive commands. `session_sudo` requires both: the service decrypts the password, injects it over the SSH channel, and refuses anything not configured, anything needing an interactive password change, and anything where no policy exists. The Agent never supplies or receives the password, so pressure to "just pass the sudo password" has nowhere to go.
+Each site can store a sudo password. Saving it grants every paired Agent with access to that site the ability to run arbitrary non-interactive commands as root without another approval step. `session_sudo` decrypts the password inside the service and injects it over SSH; Agents never receive or supply it. A missing credential or an interactive password change is refused.
 
 ## Editing saved credentials
 
-The server add/edit dialog holds the SSH credential, the sudo password and the sudo command allowlist. Untouched fields preserve stored values and existing secrets are not loaded back into the form, so an edit cannot echo a stored secret. Metadata, renames and secret updates share one SQLite transaction; failure rolls back the whole edit, and a name conflict does not delete another server's credentials. Closing the dialog clears secret drafts and invalidates pending key-file reads, preventing a stale async result from overwriting a newer choice.
+The server add/edit dialog holds the SSH credential and the sudo password. Untouched fields preserve stored values and existing secrets are not loaded back into the form, so an edit cannot echo a stored secret. Metadata, renames and secret updates share one SQLite transaction; failure rolls back the whole edit, and a name conflict does not delete another server's credentials. Closing the dialog clears secret drafts and invalidates pending key-file reads, preventing a stale async result from overwriting a newer choice.
 
 This changes zxySSH's saved login information, not the remote OS account password. A valid private key also does not establish the server's identity: host-key verification remains necessary, including the real destination behind a jump host.
 

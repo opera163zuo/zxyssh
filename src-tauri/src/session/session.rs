@@ -282,13 +282,22 @@ impl Session {
         self.exec_command_with_stdin(command, None).await
     }
 
-    /// Execute a command with optional stdin data (e.g. a sudo password fed to
-    /// `sudo -S` by elevated plugin actions).
+    /// Execute a command with optional stdin data.
     pub async fn exec_command_with_stdin(
         &self,
         command: &str,
         stdin: Option<&str>,
     ) -> Result<String> {
+        self.exec_command_with_stdin_result(command, stdin)
+            .await
+            .map(|result| result.output)
+    }
+
+    pub(crate) async fn exec_command_with_stdin_result(
+        &self,
+        command: &str,
+        stdin: Option<&str>,
+    ) -> Result<crate::ssh::client::CommandResult> {
         let client = {
             let ssh_guard = self.ssh_client.lock().await;
             ssh_guard
@@ -297,10 +306,10 @@ impl Session {
                 .ok_or_else(|| anyhow::anyhow!("SSH client not connected"))?
         };
 
-        match client.exec_command_with_stdin(command, stdin).await {
-            Ok(output) => {
+        match client.exec_command_with_stdin_result(command, stdin).await {
+            Ok(result) => {
                 self.mark_activity().await;
-                Ok(output)
+                Ok(result)
             }
             Err(error) => {
                 if !client.is_connected().await {

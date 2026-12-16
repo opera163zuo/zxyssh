@@ -6,6 +6,9 @@ import {
   ArrowLeft,
   PanelRightClose,
   ExternalLink,
+  Maximize2,
+  Minimize2,
+  Equal,
   X,
   Bot,
 } from 'lucide-react';
@@ -28,6 +31,7 @@ import { trackWindowGeometry, captureWindowGeometry } from './lib/windowGeometry
 import { restoreWorkspaceLayout, restoreWorkspaceWindows, saveWorkspaceLayout } from './lib/workspacePersistence';
 import { UPDATE_CHECK_INTERVAL_MS, useUpdateStore } from './stores/updateStore';
 import { SessionTabs } from './components/SessionTabs';
+import { TerminalCommandBar } from './components/Terminal/TerminalCommandBar';
 import { TitleBar } from './components/TitleBar';
 import { SftpPanel, SftpPanelHandle } from './components/SftpPanel';
 import { AddServerDialog } from './components/AddServerDialog';
@@ -43,6 +47,7 @@ import { ServerSidebar } from './components/ServerSidebar/ServerSidebar';
 import { useServerStore, type Server } from './stores/serverStore';
 import { useRuntimeCapabilitiesStore } from './stores/runtimeCapabilitiesStore';
 import { useFileWorkspaceStore } from './stores/fileWorkspaceStore';
+import { useTerminalPreferencesStore } from './stores/terminalPreferencesStore';
 import { PaneDropZone } from './components/PaneDropZone';
 import {
   parsePaneId,
@@ -57,6 +62,7 @@ import {
   getLeaves,
   countLeaves,
   addPane,
+  equalizePaneTree,
   MAX_TERMINAL_PANES,
 } from './lib/mosaicTree';
 
@@ -99,6 +105,7 @@ function App() {
   const fileTabs = useFileWorkspaceStore((state) => state.tabs);
   const activeFileTabId = useFileWorkspaceStore((state) => state.activeTabId);
   const activateFileTab = useFileWorkspaceStore((state) => state.activateTab);
+  const commandBarEnabled = useTerminalPreferencesStore((state) => state.commandBarEnabled);
   const closeFileTab = useFileWorkspaceStore((state) => state.closeTab);
 
   const [isAddServerOpen, setIsAddServerOpen] = useState(false);
@@ -113,12 +120,22 @@ function App() {
   const [serverToEdit, setServerToEdit] = useState<Server | null>(null);
   const [sessionToClose, setSessionToClose] = useState<string | null>(null);
   const [mosaicTree, setMosaicTree] = useState<MosaicNode<string> | null>(null);
+  const [zoomedPane, setZoomedPane] = useState<string | null>(null);
   const [workspaceReady, setWorkspaceReady] = useState(!('__TAURI_INTERNALS__' in window));
   const workspaceInitialized = useRef(!('__TAURI_INTERNALS__' in window));
   const detachedOwners = useDetachedOwnership((state) => state.owners);
   const treeRef = useRef(mosaicTree);
   treeRef.current = mosaicTree;
+  useEffect(() => {
+    if (zoomedPane && !getLeaves(mosaicTree).includes(zoomedPane)) setZoomedPane(null);
+  }, [mosaicTree, zoomedPane]);
   const focusedPaneRef = useRef<string | null>(null);
+  const [focusedTerminalPane, setFocusedTerminalPane] = useState<string | null>(null);
+  const [terminalCommandDraft, setTerminalCommandDraft] = useState('');
+  const setFocusedPane = useCallback((paneId: string | null) => {
+    focusedPaneRef.current = paneId;
+    if (paneId && parsePaneId(paneId).kind === 'session') setFocusedTerminalPane(paneId);
+  }, []);
   const dockReceiverRef = useRef<(snapshot: TransferSnapshot, placement: PanePlacement | null) => boolean>(() => false);
 
   // Per-pane terminal handles. Mosaic can render multiple panes at once, so a
@@ -192,7 +209,7 @@ function App() {
             await syncRemoteSessions();
             const restored = await restoreWorkspaceLayout(capabilities.localShell);
             if (restored.layout) {
-              focusedPaneRef.current = restored.layout.focusedPane;
+              setFocusedPane(restored.layout.focusedPane);
               treeRef.current = restored.layout.tree;
               setMosaicTree(restored.layout.tree);
             }
@@ -411,18 +428,19 @@ function App() {
     const selected = activeFileTabId ? filePaneId(activeFileTabId)
       : activeSessionId ? sessionPaneId(activeSessionId) : null;
     if (!selected || detachedOwners[selected]) return;
+    const previousFocus = focusedPaneRef.current;
+    setFocusedPane(selected);
     setMosaicTree((current) => {
       const leaves = getLeaves(current);
-      if (leaves.includes(selected)) { focusedPaneRef.current = selected; return current; }
+      if (leaves.includes(selected)) return current;
       if (leaves.length > 1) {
-        const target = focusedPaneRef.current && leaves.includes(focusedPaneRef.current) ? focusedPaneRef.current : leaves[0];
-        focusedPaneRef.current = selected;
+        const target = previousFocus && leaves.includes(previousFocus) ? previousFocus : leaves[0];
         return replaceLeaf(current, target, selected);
       }
       // Standalone file pages keep their previous terminal alive until explicitly split.
       return parsePaneId(selected).kind === 'session' ? selected : current;
     });
-  }, [workspaceReady, activeSessionId, activeFileTabId, detachedOwners]);
+  }, [workspaceReady, activeSessionId, activeFileTabId, detachedOwners, setFocusedPane]);
 
   useEffect(() => {
     if (!workspaceReady) return;
@@ -514,24 +532,40 @@ function App() {
   }, []);
 
   const handleRemoveTerminalPane = useCallback((paneId: string) => {
-    setMosaicTree((current) => {
-      if (countLeaves(current) <= 1) return current;
-
-      const next = removePane(current, paneId);
-      // Pick a new active session from the remaining session panes.
-      const remaining = getLeaves(next);
-      const pane = parsePaneId(paneId);
-      if (pane.kind === 'session' && activeSessionId === pane.id) {
-        const nextActivePane = remaining.find((leaf) => leaf.startsWith(SESSION_PANE_PREFIX));
-        if (nextActivePane) setActiveSession(nextActivePane.slice(SESSION_PANE_PREFIX.length));
-      }
-      return next;
-    });
-  }, [activeSessionId, setActiveSession]);
+    const current = treeRef.current;
+    if (countLeaves(current) <= 1) return;
+    const next = removePane(current, paneId);
+    const remaining = getLeaves(next);
+    const removed = parsePaneId(paneId);
+    if (zoomedPane === paneId) setZoomedPane(null);
+    if (removed.kind === 'session' && activeSessionId === removed.id) {
+      const nextActivePane = remaining.find((leaf) => leaf.startsWith(SESSION_PANE_PREFIX));
+      const nextSessionId = nextActivePane?.slice(SESSION_PANE_PREFIX.length);
+      if (nextSessionId) setActiveSession(nextSessionId);
+    }
+    if (focusedPaneRef.current === paneId) {
+      const nextFocus = remaining.find((leaf) => leaf.startsWith(SESSION_PANE_PREFIX)) ?? remaining[0] ?? null;
+      setFocusedPane(nextFocus);
+    }
+    treeRef.current = next;
+    setMosaicTree(next);
+  }, [activeSessionId, setActiveSession, setFocusedPane, zoomedPane]);
 
   const handleCollapseTerminalPanes = useCallback(() => {
-    if (activeSessionId) setMosaicTree(sessionPaneId(activeSessionId));
-  }, [activeSessionId]);
+    if (focusedTerminalPane) setMosaicTree(sessionPaneId(parsePaneId(focusedTerminalPane).id));
+    setZoomedPane(null);
+  }, [focusedTerminalPane]);
+
+  const handleEqualizeTerminalPanes = useCallback(() => {
+    const equalized = equalizePaneTree(treeRef.current);
+    treeRef.current = equalized;
+    setMosaicTree(equalized);
+  }, []);
+
+  const handleTogglePaneZoom = useCallback((paneId: string) => {
+    setFocusedPane(paneId);
+    setZoomedPane((current) => current === paneId ? null : paneId);
+  }, [setFocusedPane]);
 
   const handleNewSessionForServer = useCallback((server: Server) => {
     handleConnect(server, { forceNew: true });
@@ -554,18 +588,16 @@ function App() {
     const child = await splitSession(session.id);
     if (!child) return;
     const childPane = sessionPaneId(child.id);
-    setMosaicTree((current) => {
-      const leaves = getLeaves(current);
-      const target = leaves.includes(parentPane)
-        ? parentPane
-        : focusedPaneRef.current && leaves.includes(focusedPaneRef.current)
-          ? focusedPaneRef.current
-          : leaves[0] ?? null;
-      focusedPaneRef.current = childPane;
-      return target ? addPane(current, target, childPane, direction) : childPane;
-    });
+    const leaves = getLeaves(treeRef.current);
+    const target = leaves.includes(parentPane)
+      ? parentPane
+      : focusedPaneRef.current && leaves.includes(focusedPaneRef.current)
+        ? focusedPaneRef.current
+        : leaves[0] ?? null;
+    setFocusedPane(childPane);
+    setMosaicTree((current) => target ? addPane(current, target, childPane, direction) : childPane);
     handleConnected(child.id);
-  }, [handleConnected, notifyWarning, splitSession, t]);
+  }, [handleConnected, notifyWarning, setFocusedPane, splitSession, t]);
 
   const handleSaveLayout = useCallback(async () => {
     if (!workspaceReady) return;
@@ -614,8 +646,30 @@ function App() {
     void syncRemoteSessions();
   }, [syncRemoteSessions]);
 
-  const handleData = useCallback((_data: string) => {
-  }, []);
+  const focusedTerminalSession = useMemo(() => {
+    if (!focusedTerminalPane) return null;
+    const pane = parsePaneId(focusedTerminalPane);
+    return pane.kind === 'session' ? sessions.find((session) => session.id === pane.id) ?? null : null;
+  }, [focusedTerminalPane, sessions]);
+  const focusedHistoryScope = focusedTerminalSession
+    ? focusedTerminalSession.sessionType === 'local'
+      ? `local:${focusedTerminalSession.id}`
+      : `server:${focusedTerminalSession.serverId}`
+    : null;
+
+  const handleCommandBarRun = useCallback((command: string) => {
+    if (!focusedTerminalSession || focusedTerminalSession.state !== 'connected') return false;
+    const terminal = terminalRefs.current.get(focusedTerminalSession.id);
+    return terminal?.sendCommand(command, true) ?? false;
+  }, [focusedTerminalSession]);
+
+  const handleCommandBarInsert = useCallback((text: string) => {
+    if (!focusedTerminalSession || focusedTerminalSession.state !== 'connected') return false;
+    const terminal = terminalRefs.current.get(focusedTerminalSession.id);
+    return terminal?.sendCommand(text, false) ?? false;
+  }, [focusedTerminalSession]);
+
+  const handleData = useCallback((_data: string) => {}, []);
 
   const handleConfirmCloseSession = useCallback(async () => {
     if (!sessionToClose) return;
@@ -721,6 +775,9 @@ function App() {
                       id: 'agent-activity', label: t('agentActivity.title'), icon: <Bot className="h-4 w-4" />,
                       pressed: isAgentActivityOpen, onSelect: handleOpenAgentActivity,
                     }] : []),
+                    ...(mosaicTree !== null && countLeaves(mosaicTree) > 1 ? [{
+                      id: 'equalize-splits', label: t('session.equalizeSplits'), icon: <Equal className="h-4 w-4" />, onSelect: handleEqualizeTerminalPanes,
+                    }] : []),
                     ...(runtimeCapabilities.localShell && mosaicTree !== null && countLeaves(mosaicTree) > 1 ? [{
                       id: 'close-splits', label: t('session.closeSplits'), icon: <PanelRightClose className="h-4 w-4" />, onSelect: handleCollapseTerminalPanes,
                     }] : []),
@@ -735,7 +792,7 @@ function App() {
               <div className="workspace-return-zone flex min-w-0 flex-1 flex-col" onMouseDownCapture={(event) => {
                 const pane = (event.target as Element).closest<HTMLElement>('[data-pane-id]');
                 if (pane?.dataset.paneId) {
-                  focusedPaneRef.current = pane.dataset.paneId;
+                  setFocusedPane(pane.dataset.paneId);
                   activateWorkspacePane(pane.dataset.paneId);
                 }
               }}>
@@ -751,8 +808,12 @@ function App() {
                     <>
                     <div className="mosaic-container relative min-h-0 flex-1 p-2">
                       <Mosaic<string>
-                        value={mosaicTree}
-                        onChange={(node) => { treeRef.current = node; setMosaicTree(node); }}
+                        value={zoomedPane ?? mosaicTree}
+                        onChange={(node) => {
+                          if (zoomedPane) return;
+                          treeRef.current = node;
+                          setMosaicTree(node);
+                        }}
                         zeroStateView={<div className="workspace-return-zone flex h-full items-center justify-center p-8 text-center text-sm text-tokyo-comment">{t(workspaceReady ? 'workspaceLayout.empty' : 'common.loading')}</div>}
                         renderTile={(id: string, path: MosaicBranch[]) => {
                           const pane = parsePaneId(id);
@@ -777,18 +838,29 @@ function App() {
                               path={path}
                               title={serverName}
                               draggable
-                              toolbarControls={canRemoveTerminalPane ? [
+                              toolbarControls={[
                                 <button
-                                  key="close"
+                                  key="zoom"
                                   className="icon-button h-5 w-5"
-                                  onClick={() => handleRemoveTerminalPane(id)}
-                                  aria-label={t('session.removePane', { name: serverName })}
-                                  title={t('session.removePane', { name: serverName })}
+                                  onClick={() => handleTogglePaneZoom(id)}
+                                  aria-label={t(zoomedPane === id ? 'session.restorePane' : 'session.zoomPane')}
+                                  title={t(zoomedPane === id ? 'session.restorePane' : 'session.zoomPane')}
                                 >
-                                  <X className="h-3 w-3" />
+                                  {zoomedPane === id ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
                                 </button>,
-                              ] : []}
-                              className={cn(activeSessionId && id === sessionPaneId(activeSessionId) && 'mosaic-window-active')}
+                                ...(canRemoveTerminalPane ? [
+                                  <button
+                                    key="close"
+                                    className="icon-button h-5 w-5"
+                                    onClick={() => handleRemoveTerminalPane(id)}
+                                    aria-label={t('session.removePane', { name: serverName })}
+                                    title={t('session.removePane', { name: serverName })}
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>,
+                                ] : []),
+                              ]}
+                              className={cn(focusedTerminalPane === id && 'mosaic-window-active')}
                             >
                               <PaneDropZone paneId={id}>
                                 <div
@@ -817,6 +889,16 @@ function App() {
                         }}
                       />
                     </div>
+                    {commandBarEnabled && (
+                      <TerminalCommandBar
+                        session={focusedTerminalSession}
+                        historyScope={focusedHistoryScope}
+                        draft={terminalCommandDraft}
+                        onDraftChange={setTerminalCommandDraft}
+                        onRun={handleCommandBarRun}
+                        onInsert={handleCommandBarInsert}
+                      />
+                    )}
                     </>
                   ) : (
                     <div className="h-full bg-tokyo-bg" aria-label={t('session.localShell')} />

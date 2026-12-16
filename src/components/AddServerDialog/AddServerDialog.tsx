@@ -22,7 +22,6 @@ const INITIAL_FORM_DATA = {
   authType: 'password' as 'password' | 'key_with_passphrase',
   password: '',
   sudoPassword: '',
-  sudoCommands: '',
   keyPassphrase: '',
   jumpHostId: '',
   agentForwarding: false,
@@ -143,15 +142,6 @@ export function AddServerDialog({ isOpen, onClose }: AddServerDialogProps) {
         });
         if (!sudoResult.success) {
           console.warn('Failed to save sudo credentials:', sudoResult.error.message);
-        }
-        const policyResult = await safeInvoke<void>('save_sudo_policy', {
-          request: {
-            serverName: createdServer.name,
-            commands: formData.sudoCommands.split('\n').map((command) => command.trim()).filter(Boolean),
-          },
-        });
-        if (!policyResult.success) {
-          console.warn('Failed to save sudo policy:', policyResult.error.message);
         }
       }
 
@@ -393,23 +383,7 @@ export function AddServerDialog({ isOpen, onClose }: AddServerDialogProps) {
                     {showSudoPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-tokyo-fg mb-1">Allowed sudo commands</label>
-                <textarea
-                  value={formData.sudoCommands}
-                  onChange={(e) => handleChange('sudoCommands', e.target.value)}
-                  placeholder="One exact command per line, e.g. systemctl status nginx"
-                  rows={3}
-                  className={cn(
-                    'w-full px-3 py-2 rounded-md resize-y font-mono text-sm',
-                    'bg-tokyo-bg border border-tokyo-bg-hl',
-                    'text-tokyo-fg placeholder-tokyo-comment',
-                    'focus:outline-none focus:ring-1 focus:ring-tokyo-blue focus:border-tokyo-blue'
-                  )}
-                />
-                <p className="mt-1 text-xs text-tokyo-comment">Sudo is refused unless the requested command exactly matches this list.</p>
+                <p className="mt-1 text-xs text-tokyo-comment">Saving this password authorizes every paired Agent with site access to run any non-interactive command as root on this server.</p>
               </div>
 
             {/* Key Auth */}

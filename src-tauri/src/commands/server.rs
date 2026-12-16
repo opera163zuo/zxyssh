@@ -310,7 +310,7 @@ pub fn save_credential(
 }
 
 /// Input for saved sudo credentials.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveSudoCredentialInput {
     pub server_name: String,
@@ -333,31 +333,6 @@ pub fn clear_sudo_credential(
 ) -> Result<(), String> {
     db.sudo_credential_delete(&request.server_name)
         .map_err(|error| format!("Failed to clear sudo credentials: {error}"))
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveSudoPolicyInput {
-    pub server_name: String,
-    pub commands: Vec<String>,
-}
-
-#[tauri::command]
-pub fn save_sudo_policy(
-    db: State<'_, Arc<Database>>,
-    request: SaveSudoPolicyInput,
-) -> Result<(), String> {
-    db.sudo_policy_save(&request.server_name, &request.commands)
-        .map_err(|error| format!("Failed to save sudo policy: {error}"))
-}
-
-#[tauri::command]
-pub fn clear_sudo_policy(
-    db: State<'_, Arc<Database>>,
-    request: CredentialServerInput,
-) -> Result<(), String> {
-    db.sudo_policy_delete(&request.server_name)
-        .map_err(|error| format!("Failed to clear sudo policy: {error}"))
 }
 
 /// Non-secret metadata describing whether saved credentials are available.

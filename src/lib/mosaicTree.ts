@@ -111,6 +111,19 @@ export function pruneLeaves<T extends string>(
 }
 
 /**
+ * Set every split to an even ratio without changing pane ordering.
+ */
+export function equalizePaneTree<T extends string>(tree: MosaicNode<T> | null): MosaicNode<T> | null {
+  if (tree === null || typeof tree === 'string') return tree;
+  return {
+    ...tree,
+    first: equalizePaneTree(tree.first)!,
+    second: equalizePaneTree(tree.second)!,
+    splitPercentage: 50,
+  };
+}
+
+/**
  * Count leaves in the tree.
  */
 export function countLeaves<T extends string>(tree: MosaicNode<T> | null): number {

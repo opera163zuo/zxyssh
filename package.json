@@ -1,6 +1,6 @@
 {
   "name": "zxyssh",
-  "version": "2.6.0",
+  "version": "2.6.2",
   "license": "GPL-3.0-only",
   "engines": {
     "node": ">=22.12.0"
@@ -19,9 +19,11 @@
   },
   "dependencies": {
     "@tauri-apps/api": "2.9.1",
+    "@tauri-apps/plugin-clipboard-manager": "2.2.3",
     "@tauri-apps/plugin-process": "2.3.1",
     "@tauri-apps/plugin-updater": "2.9.0",
     "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-ligatures": "^0.10.0",
     "@xterm/addon-search": "^0.15.0",
     "@xterm/addon-web-links": "^0.11.0",
     "@xterm/addon-webgl": "^0.18.0",
