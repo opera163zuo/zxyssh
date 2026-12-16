@@ -5,6 +5,7 @@ import { useServerStore } from '../../stores/serverStore';
 import { safeInvoke } from '../../lib/tauri';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { useSshKeyPicker, getFileName } from '../../hooks/useSshKeyPicker';
+import { CHARSET_OPTIONS } from '../../lib/charsets';
 
 interface AddServerDialogProps {
   isOpen: boolean;
@@ -21,11 +22,11 @@ const INITIAL_FORM_DATA = {
   authType: 'password' as 'password' | 'key_with_passphrase',
   password: '',
   sudoPassword: '',
-  sudoCommands: '',
   keyPassphrase: '',
   jumpHostId: '',
   agentForwarding: false,
   postLoginCommand: '',
+  encoding: 'utf-8',
 };
 
 export function AddServerDialog({ isOpen, onClose }: AddServerDialogProps) {
@@ -112,6 +113,7 @@ export function AddServerDialog({ isOpen, onClose }: AddServerDialogProps) {
         jump_host_id: formData.jumpHostId || undefined,
         agent_forwarding: formData.agentForwarding,
         post_login_command: formData.postLoginCommand.trim() || undefined,
+        encoding: formData.encoding,
       });
 
       // Credentials entered during server creation are saved automatically on
@@ -140,15 +142,6 @@ export function AddServerDialog({ isOpen, onClose }: AddServerDialogProps) {
         });
         if (!sudoResult.success) {
           console.warn('Failed to save sudo credentials:', sudoResult.error.message);
-        }
-        const policyResult = await safeInvoke<void>('save_sudo_policy', {
-          request: {
-            serverName: createdServer.name,
-            commands: formData.sudoCommands.split('\n').map((command) => command.trim()).filter(Boolean),
-          },
-        });
-        if (!policyResult.success) {
-          console.warn('Failed to save sudo policy:', policyResult.error.message);
         }
       }
 
@@ -390,23 +383,7 @@ export function AddServerDialog({ isOpen, onClose }: AddServerDialogProps) {
                     {showSudoPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-tokyo-fg mb-1">Allowed sudo commands</label>
-                <textarea
-                  value={formData.sudoCommands}
-                  onChange={(e) => handleChange('sudoCommands', e.target.value)}
-                  placeholder="One exact command per line, e.g. systemctl status nginx"
-                  rows={3}
-                  className={cn(
-                    'w-full px-3 py-2 rounded-md resize-y font-mono text-sm',
-                    'bg-tokyo-bg border border-tokyo-bg-hl',
-                    'text-tokyo-fg placeholder-tokyo-comment',
-                    'focus:outline-none focus:ring-1 focus:ring-tokyo-blue focus:border-tokyo-blue'
-                  )}
-                />
-                <p className="mt-1 text-xs text-tokyo-comment">Sudo is refused unless the requested command exactly matches this list.</p>
+                <p className="mt-1 text-xs text-tokyo-comment">Saving this password authorizes every paired Agent with site access to run any non-interactive command as root on this server.</p>
               </div>
 
             {/* Key Auth */}
@@ -519,6 +496,30 @@ export function AddServerDialog({ isOpen, onClose }: AddServerDialogProps) {
               </select>
               <p className="mt-1 text-xs text-tokyo-comment">
                 Connect through another server (requires saved credentials on jump host)
+              </p>
+            </div>
+
+            {/* Terminal charset */}
+            <div>
+              <label className="block text-sm font-medium text-tokyo-fg mb-1">
+                Terminal Charset
+              </label>
+              <select
+                value={formData.encoding}
+                onChange={(e) => handleChange('encoding', e.target.value)}
+                className={cn(
+                  'w-full px-3 py-2 rounded-md',
+                  'bg-tokyo-bg border border-tokyo-bg-hl',
+                  'text-tokyo-fg',
+                  'focus:outline-none focus:ring-1 focus:ring-tokyo-blue focus:border-tokyo-blue'
+                )}
+              >
+                {CHARSET_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-tokyo-comment">
+                For servers that do not use UTF-8; output is decoded and input re-encoded for the terminal.
               </p>
             </div>
 

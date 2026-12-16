@@ -204,7 +204,7 @@ Deploy a small drop-in config and verify it:
 4. sftp_write      {"session_id":"S","path":"/etc/ssh/sshd_config.d/99-hardening.conf",
                     "content":"PermitRootLogin no\nMaxAuthTries 3\n"}
       -> Written 40 bytes to '/etc/ssh/sshd_config.d/99-hardening.conf'
-5. session_send_input  "sudo sshd -t"           (or session_sudo if allowlisted)
+5. session_sudo       {"session_id":"S","command":"sshd -t"}
 ```
 
 Step 5 matters: writing a config file is not the same as the service accepting

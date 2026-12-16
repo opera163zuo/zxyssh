@@ -41,6 +41,8 @@ You should not need AI just to remember a flag. Built-in completion suggests com
 
 Terminal rendering uses xterm.js, a WebGL renderer where available, and batched input/output paths to reduce UI overhead. These are responsiveness choices, not a claim that zxySSH makes the SSH network faster.
 
+Terminal conveniences stay on the same connection: **⌘/Ctrl+Shift+F** searches the scrollback, a tab can open another shell beside or below it without a second SSH handshake, and copy-on-select (off by default) copies a finished selection to the clipboard. Sites that are not UTF-8 — GBK, GB18030, Big5, Shift_JIS, EUC-JP and others — pick their charset per site, so terminal output is decoded and keystrokes re-encoded while SFTP transfers remain byte-exact.
+
 ## Find a connection without remembering an address
 
 The site tree and connection launcher bring **SSH and local shells** into one place. Search your saved servers, switch between compact lists and cards, and organize targets with nested groups. A status dot marks the sites that already have a session, and a separate new-session action helps distinguish “return to my work” from “open another connection.”
@@ -72,7 +74,7 @@ Paired Agents are limited on purpose. They see the site list and the terminal in
 | --- | --- |
 | List sites, open a session | Sessions are created by saved site name, and each Agent gets its own session |
 | Send keystrokes, read output, resize | An Agent can only touch sessions it created |
-| Run a privileged command | The sudo password and an exact command allowlist are configured by a person; the Agent never sees the secret |
+| Run a privileged command | Saving a site's sudo password grants all paired Agents with site access unrestricted non-interactive root commands there; Agents never see the secret |
 | Close its own session | Batch termination is refused for Agents |
 | List a remote directory, read and write text, move verified bytes | The file tools are bound to a session this Agent created; file content arrives in the request, and the host-local transfer tools stay closed |
 

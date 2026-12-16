@@ -16,7 +16,9 @@ beforeEach(() => {
   safeInvoke.mockImplementation(async (command: string) => {
     if (command === 'get_servers') return { success: true, data: [server] };
     if (command === 'get_groups') return { success: true, data: [] };
-    if (command === 'update_server') return { success: true, data: undefined };
+    if (command === 'update_server' || command === 'save_sudo_credential') {
+      return { success: true, data: undefined };
+    }
     return { success: false, error: { message: `Unexpected test command: ${command}` } };
   });
 });
@@ -40,6 +42,21 @@ describe('atomic saved credential editing', () => {
     const update = safeInvoke.mock.calls.find(([command]) => command === 'update_server')![1].updates;
     expect(update.credentials).toEqual({ credential: 'temporary-new-secret' });
     expect(JSON.stringify(useServerStore.getState().servers)).not.toContain('temporary-new-secret');
+  });
+  it('saves a sudo password without requiring a command policy', async () => {
+    const close = vi.fn();
+    const { container } = render(<EditServerDialog isOpen server={server} onClose={close} />);
+    fireEvent.change(screen.getByPlaceholderText('Leave empty to keep the saved password'), {
+      target: { value: 'sudo-secret' },
+    });
+    expect(screen.getByText('Saving this password authorizes every paired Agent with site access to run any non-interactive command as root on this server.'))
+      .toBeInTheDocument();
+    fireEvent.submit(container.querySelector('form')!);
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(safeInvoke).toHaveBeenCalledWith('save_sudo_credential', {
+      request: { serverName: 'Example', password: 'sudo-secret' },
+    });
+    expect(safeInvoke.mock.calls.filter(([command]) => String(command).includes('sudo_'))).toHaveLength(1);
   });
   it('does not close or report success on a rejected save, and preserves the draft', async () => {
     safeInvoke.mockResolvedValue({ success: false, error: { message: 'Database is busy', isTauriUnavailable: false } });

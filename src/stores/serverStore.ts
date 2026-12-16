@@ -55,6 +55,8 @@ export interface Server {
   post_login_command?: string | null;
   /** Whether to enable SSH agent forwarding */
   agent_forwarding?: boolean;
+  /** Terminal charset label for this server (e.g. 'utf-8', 'gbk', 'gb18030') */
+  encoding?: string;
 }
 
 /**

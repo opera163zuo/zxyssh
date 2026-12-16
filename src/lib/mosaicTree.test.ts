@@ -6,6 +6,7 @@ import {
   getLeaves,
   pruneLeaves,
   countLeaves,
+  equalizePaneTree,
   MAX_TERMINAL_PANES,
 } from './mosaicTree';
 
@@ -176,6 +177,33 @@ describe('pruneLeaves', () => {
       splitPercentage: 50,
     };
     expect(pruneLeaves(tree, new Set(['z']))).toBeNull();
+  });
+});
+
+describe('equalizePaneTree', () => {
+  it('resets nested splits to an even ratio while preserving direction and leaves', () => {
+    const tree: MosaicNode<string> = {
+      direction: 'row',
+      first: 'a',
+      second: {
+        direction: 'column',
+        first: 'b',
+        second: 'c',
+        splitPercentage: 20,
+      },
+      splitPercentage: 70,
+    };
+    const equalized = equalizePaneTree(tree);
+    expect(getLeaves(equalized)).toEqual(['a', 'b', 'c']);
+    expect(equalized).toMatchObject({
+      direction: 'row',
+      splitPercentage: 50,
+      second: { direction: 'column', splitPercentage: 50 },
+    });
+  });
+
+  it('keeps a single pane unchanged', () => {
+    expect(equalizePaneTree('terminal')).toBe('terminal');
   });
 });
 

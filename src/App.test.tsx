@@ -202,14 +202,14 @@ describe('App workspace actions', () => {
     vi.restoreAllMocks();
   });
 
-  it('does not expose a remove control for the sole Mosaic pane', async () => {
+  it('exposes zoom but not remove controls for the sole Mosaic pane', async () => {
     render(<App />);
 
     const mosaic = await screen.findByTestId('mosaic');
     expect(mosaic).toHaveAttribute('data-mosaic-value', 'session:session-1');
 
     const toolbar = await screen.findByTestId('pane-toolbar');
-    expect(toolbar).toBeEmptyDOMElement();
+    expect(within(toolbar).getByRole('button', { name: 'session.zoomPane' })).toBeInTheDocument();
     expect(
       within(toolbar).queryByRole('button', { name: 'session.removePane' })
     ).not.toBeInTheDocument();

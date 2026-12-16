@@ -375,9 +375,9 @@ impl SessionManager {
                     )
                 })?;
 
-            // Create a separate SSH client for the jump host (with a dummy output channel)
-            let (jump_output_tx, _jump_output_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
-            let mut jump_ssh = SshClient::new(jump_output_tx);
+            // Create a separate SSH client for the jump host (no terminal shell;
+            // it only carries the TCP tunnel for the target connection).
+            let mut jump_ssh = SshClient::new();
             // TOFU: the jump host's key must be verified too — its credentials
             // are sent during this handshake, so an untrusted/changed key must
             // abort before authentication.
@@ -460,7 +460,7 @@ impl SessionManager {
             let bridge_guard = JumpBridgeGuard::new(bridge_handle);
 
             // Now connect the target SSH through our local bridge
-            let mut ssh_client = SshClient::new(ssh_output_tx);
+            let mut ssh_client = SshClient::new();
             // TOFU: the SSH handshake traverses the jump tunnel, so the key
             // presented during this handshake belongs to the TARGET server.
             // Verify it under the target's real identity, not the local
@@ -491,9 +491,15 @@ impl SessionManager {
             }
 
             info!("[SessionManager] Target SSH connected via jump host, opening shell...");
-            ssh_client.open_shell(pty_config).await?;
+            let shell_id = ssh_client
+                .open_shell(
+                    pty_config,
+                    ssh_output_tx,
+                    SshClient::resolve_encoding(&server.encoding),
+                )
+                .await?;
 
-            session.set_ssh_client(ssh_client).await;
+            session.set_ssh_client(ssh_client, shell_id).await;
             session.set_state(SessionState::Connected).await;
 
             // Session is live: the bridge task ends by itself when the
@@ -501,7 +507,7 @@ impl SessionManager {
             bridge_guard.keep_alive();
         } else {
             // === Direct Connection (no jump host) ===
-            let mut ssh_client = SshClient::new(ssh_output_tx);
+            let mut ssh_client = SshClient::new();
             // TOFU: verify the server's host key before credentials are sent.
             ssh_client.set_host_key_check(self.host_key_check(&server.host, server.port)?);
 
@@ -538,9 +544,15 @@ impl SessionManager {
             }
 
             info!("[SessionManager] SSH connected, opening shell...");
-            ssh_client.open_shell(pty_config).await?;
+            let shell_id = ssh_client
+                .open_shell(
+                    pty_config,
+                    ssh_output_tx,
+                    SshClient::resolve_encoding(&server.encoding),
+                )
+                .await?;
 
-            session.set_ssh_client(ssh_client).await;
+            session.set_ssh_client(ssh_client, shell_id).await;
             session.set_state(SessionState::Connected).await;
         }
 
@@ -675,7 +687,7 @@ impl SessionManager {
         let (ssh_output_tx, mut ssh_output_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(256);
 
         // Create and connect SSH client
-        let mut ssh_client = SshClient::new(ssh_output_tx);
+        let mut ssh_client = SshClient::new();
         // TOFU: verify the server's host key before credentials are sent
         // (reconnect path — same enforcement as a fresh connection).
         ssh_client.set_host_key_check(self.host_key_check(&server.host, server.port)?);
@@ -715,7 +727,13 @@ impl SessionManager {
         info!("[SessionManager] SSH connected, opening shell...");
 
         // Open shell with PTY
-        ssh_client.open_shell(pty_config).await?;
+        let shell_id = ssh_client
+            .open_shell(
+                pty_config,
+                ssh_output_tx,
+                SshClient::resolve_encoding(&server.encoding),
+            )
+            .await?;
 
         info!(
             "[SessionManager] Shell opened successfully for session {}",
@@ -723,7 +741,7 @@ impl SessionManager {
         );
 
         // Store the SSH client in the session
-        session.set_ssh_client(ssh_client).await;
+        session.set_ssh_client(ssh_client, shell_id).await;
         session.set_state(SessionState::Connected).await;
 
         // Bridge SSH output to session broadcast
@@ -751,6 +769,98 @@ impl SessionManager {
             session_id
         );
         Ok(())
+    }
+
+    /// Open an additional shell on an existing session's SSH connection and
+    /// register it as a new session (split pane). Authentication, host-key
+    /// verification and the jump-host tunnel are reused; the new shell gets
+    /// its own PTY, input/output channels and session identity.
+    pub async fn split_session(
+        &self,
+        session_id: &str,
+        pty_config: Option<PtyConfig>,
+    ) -> Result<Arc<Session>> {
+        let parent = self
+            .get(session_id)
+            .await
+            .ok_or_else(|| anyhow!("Session not found: {}", session_id))?;
+        if !matches!(parent.get_state().await, SessionState::Connected) {
+            return Err(anyhow!("Session {} is not connected", session_id));
+        }
+        let ssh_client = parent
+            .get_ssh_client()
+            .await
+            .ok_or_else(|| anyhow!("Session {} is not connected", session_id))?;
+        let server = self
+            .database
+            .server_get(&parent.server_id)?
+            .ok_or_else(|| anyhow!("Server not found for session {}", session_id))?;
+
+        let (input_tx, mut input_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(256);
+        let (output_tx, _) = tokio::sync::broadcast::channel::<Vec<u8>>(256);
+        let (ssh_output_tx, mut ssh_output_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(256);
+
+        let session = Arc::new(Session::new(
+            parent.server_id.clone(),
+            parent.server_name.clone(),
+            input_tx,
+            output_tx,
+        ));
+
+        let mut ssh_client = ssh_client;
+        let shell_id = ssh_client
+            .open_shell(
+                pty_config,
+                ssh_output_tx,
+                SshClient::resolve_encoding(&server.encoding),
+            )
+            .await
+            .with_context(|| format!("Failed to open split shell for session {}", session_id))?;
+
+        session.set_ssh_client(ssh_client, shell_id).await;
+        session.set_state(SessionState::Connected).await;
+
+        let session_for_output = Arc::downgrade(&session);
+        let session_id_for_output = session.id.clone();
+        tokio::spawn(async move {
+            while let Some(data) = ssh_output_rx.recv().await {
+                let Some(session) = session_for_output.upgrade() else {
+                    break;
+                };
+                session.publish_output(data).await;
+            }
+            debug!(
+                "[SessionManager] Split output bridge task ended for session {}",
+                session_id_for_output
+            );
+        });
+
+        let session_clone = Arc::downgrade(&session);
+        let session_id_for_input = session.id.clone();
+        tokio::spawn(async move {
+            while let Some(data) = input_rx.recv().await {
+                let Some(session) = session_clone.upgrade() else {
+                    break;
+                };
+                if let Err(e) = session.write_to_ssh(&data).await {
+                    error!(
+                        "[SessionManager] Error writing to split shell for session {}: {}",
+                        session_id_for_input, e
+                    );
+                    break;
+                }
+            }
+        });
+
+        self.sessions
+            .write()
+            .await
+            .insert(session.id.clone(), session.clone());
+        info!(
+            "[SessionManager] Split session {} opened on connection of {}",
+            session.id, session_id
+        );
+        Ok(session)
     }
 
     pub async fn kill(&self, id: &str) -> Result<()> {

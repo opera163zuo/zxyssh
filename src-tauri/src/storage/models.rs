@@ -22,6 +22,14 @@ pub struct Server {
     /// Whether to enable SSH agent forwarding
     #[serde(default)]
     pub agent_forwarding: bool,
+    /// Character set of the remote shell (PTY data only). Empty/unknown values
+    /// are treated as UTF-8 by the SSH engine.
+    #[serde(default = "default_encoding")]
+    pub encoding: String,
+}
+
+pub fn default_encoding() -> String {
+    "utf-8".to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

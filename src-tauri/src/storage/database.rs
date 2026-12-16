@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension};
 use std::path::PathBuf;
@@ -111,12 +111,6 @@ impl Database {
                 created_at INTEGER NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS sudo_policies (
-                server_name TEXT PRIMARY KEY,
-                allowed_commands_json TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
-            );
-
             CREATE TABLE IF NOT EXISTS tunnel_configs (
                 id TEXT PRIMARY KEY,
                 server_id TEXT NOT NULL,
@@ -195,6 +189,7 @@ impl Database {
             "ALTER TABLE servers ADD COLUMN jump_host_id TEXT",
             "ALTER TABLE servers ADD COLUMN post_login_command TEXT",
             "ALTER TABLE servers ADD COLUMN agent_forwarding INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE servers ADD COLUMN encoding TEXT NOT NULL DEFAULT 'utf-8'",
         ];
         for sql in &migrations {
             let _ = conn.execute(sql, []);
@@ -293,8 +288,8 @@ impl Database {
         tx.execute(
             r#"INSERT INTO servers
                (id, name, host, port, username, auth_type, credential_id, group_id, tags, created_at, updated_at,
-                jump_host_id, post_login_command, agent_forwarding)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"#,
+                jump_host_id, post_login_command, agent_forwarding, encoding)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"#,
             rusqlite::params![
                 server.id,
                 server.name,
@@ -310,6 +305,7 @@ impl Database {
                 server.jump_host_id,
                 server.post_login_command,
                 server.agent_forwarding as i32,
+                server.encoding,
             ],
         )?;
 
@@ -421,7 +417,8 @@ impl Database {
             r#"UPDATE servers SET
                name = ?2, host = ?3, port = ?4, username = ?5, auth_type = ?6,
                credential_id = ?7, group_id = ?8, tags = ?9, updated_at = ?10,
-               jump_host_id = ?11, post_login_command = ?12, agent_forwarding = ?13
+               jump_host_id = ?11, post_login_command = ?12, agent_forwarding = ?13,
+               encoding = ?14
                WHERE id = ?1"#,
             rusqlite::params![
                 server.id,
@@ -437,6 +434,7 @@ impl Database {
                 server.jump_host_id,
                 server.post_login_command,
                 server.agent_forwarding as i32,
+                server.encoding,
             ],
         )?;
         tx.commit()?;
@@ -464,6 +462,9 @@ impl Database {
 
         // New columns may not exist in older databases, use unwrap_or_default
         let agent_forwarding_int: i32 = row.get(13).unwrap_or(0);
+        let encoding: String = row
+            .get(14)
+            .unwrap_or_else(|_| crate::storage::models::default_encoding());
 
         Ok(Server {
             id: row.get(0)?,
@@ -480,6 +481,7 @@ impl Database {
             jump_host_id: row.get(11).unwrap_or(None),
             post_login_command: row.get(12).unwrap_or(None),
             agent_forwarding: agent_forwarding_int != 0,
+            encoding,
         })
     }
 }
@@ -935,49 +937,6 @@ impl Database {
         Ok(())
     }
 
-    pub fn sudo_policy_save(&self, server_name: &str, commands: &[String]) -> Result<()> {
-        let normalized = commands
-            .iter()
-            .map(|command| command.trim())
-            .filter(|command| !command.is_empty())
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        if normalized.is_empty() {
-            anyhow::bail!("At least one exact sudo command is required");
-        }
-        let encoded = serde_json::to_string(&normalized)?;
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO sudo_policies (server_name, allowed_commands_json, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(server_name) DO UPDATE SET allowed_commands_json = excluded.allowed_commands_json, updated_at = excluded.updated_at",
-            rusqlite::params![server_name, encoded, Utc::now().timestamp()],
-        )?;
-        Ok(())
-    }
-
-    pub fn sudo_policy_get(&self, server_name: &str) -> Result<Vec<String>> {
-        let conn = self.conn.lock().unwrap();
-        let encoded = conn
-            .query_row(
-                "SELECT allowed_commands_json FROM sudo_policies WHERE server_name = ?1",
-                [server_name],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        encoded
-            .map(|value| serde_json::from_str(&value).context("Stored sudo policy is invalid"))
-            .transpose()
-            .map(|value| value.unwrap_or_default())
-    }
-
-    pub fn sudo_policy_delete(&self, server_name: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "DELETE FROM sudo_policies WHERE server_name = ?1",
-            [server_name],
-        )?;
-        Ok(())
-    }
-
     /// Delete credentials for a server
     pub fn credential_delete(&self, server_name: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
@@ -1000,10 +959,6 @@ impl Database {
         )?;
         conn.execute(
             "DELETE FROM sudo_credentials WHERE server_name = ?1",
-            [server_name],
-        )?;
-        conn.execute(
-            "DELETE FROM sudo_policies WHERE server_name = ?1",
             [server_name],
         )?;
         Ok(())
@@ -1042,14 +997,6 @@ impl Database {
         )?;
         conn.execute(
             "UPDATE sudo_credentials SET server_name = ?2 WHERE server_name = ?1",
-            rusqlite::params![old_name, new_name],
-        )?;
-        conn.execute(
-            "DELETE FROM sudo_policies WHERE server_name = ?1",
-            [new_name],
-        )?;
-        conn.execute(
-            "UPDATE sudo_policies SET server_name = ?2 WHERE server_name = ?1",
             rusqlite::params![old_name, new_name],
         )?;
         Ok(())
@@ -1803,6 +1750,7 @@ mod tests {
             jump_host_id: None,
             post_login_command: None,
             agent_forwarding: false,
+            encoding: "utf-8".into(),
         };
         db.server_add(&mut server).unwrap();
         server
@@ -1922,6 +1870,7 @@ mod tests {
             jump_host_id: None,
             post_login_command: None,
             agent_forwarding: false,
+            encoding: "utf-8".into(),
         };
 
         db.server_add(&mut server).unwrap();
@@ -1993,6 +1942,7 @@ mod tests {
             jump_host_id: None,
             post_login_command: None,
             agent_forwarding: false,
+            encoding: "utf-8".into(),
         };
         let mut server_b = Server {
             name: "history-b".to_string(),
@@ -2061,6 +2011,7 @@ mod tests {
             jump_host_id: None,
             post_login_command: None,
             agent_forwarding: false,
+            encoding: "utf-8".into(),
         };
 
         let mut server2 = Server {
@@ -2078,6 +2029,7 @@ mod tests {
             jump_host_id: None,
             post_login_command: None,
             agent_forwarding: false,
+            encoding: "utf-8".into(),
         };
 
         db.server_add(&mut server1).unwrap();

@@ -150,7 +150,7 @@ pub fn get_compact_tool_definitions() -> Vec<ToolDefinition> {
 fn compact_description(name: &str) -> String {
     match name {
         "session_send_input" => "Send visible terminal input.".to_string(),
-        "session_sudo" => "Run a server-configured non-interactive sudo command.".to_string(),
+        "session_sudo" => "Run any command as root when a sudo password is configured.".to_string(),
         "session_read" => "Read recent visible terminal output.".to_string(),
         "exec" => "Run isolated SSH command.".to_string(),
         "server_list" => "List saved servers.".to_string(),
@@ -475,12 +475,12 @@ fn session_send_input_tool() -> ToolDefinition {
 fn session_sudo_tool() -> ToolDefinition {
     ToolDefinition::new(
         "session_sudo",
-        "Run a configured sudo command through a non-interactive SSH exec channel; the sudo password is held by the server and never returned.",
+        "Run any command as root through a non-interactive SSH exec channel when a sudo password is configured; the password is held by the server and never returned.",
         json!({
             "type": "object",
             "properties": {
                 "session_id": {"type": "string"},
-                "command": {"type": "string", "description": "Command to run as root through the configured sudo policy"}
+                "command": {"type": "string", "description": "Any command to run as root when a sudo password is configured"}
             },
             "required": ["session_id", "command"],
             "additionalProperties": false

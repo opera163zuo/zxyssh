@@ -202,6 +202,8 @@ interface SessionStore {
   killSession: (sessionId: string) => Promise<boolean>;
   /** Resize a session's terminal */
   resizeSession: (sessionId: string, cols: number, rows: number) => Promise<boolean>;
+  /** Open another shell on an existing SSH session's connection (split pane) */
+  splitSession: (sessionId: string, cols?: number, rows?: number) => Promise<Session | null>;
   /** Fetch all sessions from the backend */
   fetchSessions: () => Promise<void>;
   /** Sync remote (CLI-created) sessions into the local store without losing local shell sessions */
@@ -636,6 +638,27 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
       // Don't show toast for resize failures - usually not critical
     }
     return result.success;
+  },
+
+  splitSession: async (sessionId: string, cols?: number, rows?: number) => {
+    set({ loading: true, error: null });
+    const result = await safeInvoke<SessionInfo>('session_split', {
+      request: { sessionId, cols, rows },
+    });
+    if (result.success) {
+      const session = mapSessionInfo(result.data);
+      // The caller places the pane in the layout first; activating it here
+      // would let the pane-sync effect replace the layout before the new
+      // pane id exists in the tree.
+      set((state) => ({
+        sessions: upsertSession(state.sessions, session),
+        loading: false,
+      }));
+      return session;
+    }
+    set({ error: result.error.message, loading: false });
+    showError('Failed to Split Session', result.error);
+    return null;
   },
 
   fetchSessions: async () => {

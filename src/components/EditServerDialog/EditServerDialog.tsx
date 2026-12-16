@@ -5,6 +5,7 @@ import { useServerStore, isKeyAuthType, type Server, type AuthType, type UpdateS
 import { useSshKeyPicker } from '../../hooks/useSshKeyPicker';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { safeInvoke } from '../../lib/tauri';
+import { CHARSET_OPTIONS } from '../../lib/charsets';
 
 interface EditServerDialogProps {
   isOpen: boolean;
@@ -30,6 +31,7 @@ export function EditServerDialog({ isOpen, server, onClose }: EditServerDialogPr
     jumpHostId: '',
     agentForwarding: false,
     postLoginCommand: '',
+    encoding: 'utf-8',
   });
 
   const [localError, setLocalError] = useState<string | null>(null);
@@ -37,7 +39,6 @@ export function EditServerDialog({ isOpen, server, onClose }: EditServerDialogPr
   const [changePassphrase, setChangePassphrase] = useState(false);
   const [newPassphrase, setNewPassphrase] = useState('');
   const [sudoPassword, setSudoPassword] = useState('');
-  const [sudoCommands, setSudoCommands] = useState('');
   const [showSudoPassword, setShowSudoPassword] = useState(false);
   const { keyPath, keyContent, isLoadingKey, browseForSshKey, setKeyContent, reset } = useSshKeyPicker({ onError: setLocalError });
   const isKey = isKeyAuthType(formData.authType);
@@ -47,7 +48,7 @@ export function EditServerDialog({ isOpen, server, onClose }: EditServerDialogPr
   // previously cancelled dialog are discarded instead of leaking back in.
   useEffect(() => {
     if (!isOpen) {
-      setNewPassword(''); setNewPassphrase(''); setChangePassphrase(false); setSudoPassword(''); setSudoCommands(''); setShowSudoPassword(false); reset();
+      setNewPassword(''); setNewPassphrase(''); setChangePassphrase(false); setSudoPassword(''); setShowSudoPassword(false); reset();
       return;
     }
     if (server) {
@@ -55,7 +56,6 @@ export function EditServerDialog({ isOpen, server, onClose }: EditServerDialogPr
       setNewPassphrase('');
       setChangePassphrase(false);
       setSudoPassword('');
-      setSudoCommands('');
       setShowSudoPassword(false);
       reset();
       setFormData({
@@ -69,6 +69,7 @@ export function EditServerDialog({ isOpen, server, onClose }: EditServerDialogPr
         jumpHostId: server.jump_host_id || '',
         agentForwarding: server.agent_forwarding || false,
         postLoginCommand: server.post_login_command || '',
+        encoding: (server.encoding || 'utf-8').toLowerCase(),
       });
     }
   }, [isOpen, server, reset]);
@@ -128,6 +129,7 @@ export function EditServerDialog({ isOpen, server, onClose }: EditServerDialogPr
         jump_host_id: formData.jumpHostId || null,
         agent_forwarding: formData.agentForwarding,
         post_login_command: formData.postLoginCommand.trim() || null,
+        encoding: formData.encoding,
         ...(Object.keys(credentials).length ? { credentials } : {}),
       });
 
@@ -137,16 +139,6 @@ export function EditServerDialog({ isOpen, server, onClose }: EditServerDialogPr
         });
         if (!sudoResult.success) throw new Error(sudoResult.error.message);
       }
-      if (sudoCommands.trim()) {
-        const policyResult = await safeInvoke<void>('save_sudo_policy', {
-          request: {
-            serverName: formData.name.trim(),
-            commands: sudoCommands.split('\n').map((command) => command.trim()).filter(Boolean),
-          },
-        });
-        if (!policyResult.success) throw new Error(policyResult.error.message);
-      }
-
       notifySuccess('Server Updated', `${formData.name} has been updated successfully.`);
       onClose();
     } catch (err) {
@@ -352,6 +344,28 @@ export function EditServerDialog({ isOpen, server, onClose }: EditServerDialogPr
               </select>
             </div>
 
+            {/* Terminal charset */}
+            <div>
+              <label className="block text-sm font-medium text-tokyo-fg mb-1">Terminal Charset</label>
+              <select
+                value={formData.encoding}
+                onChange={(e) => handleChange('encoding', e.target.value)}
+                className={cn(
+                  'w-full px-3 py-2 rounded-md',
+                  'bg-tokyo-bg border border-tokyo-bg-hl text-tokyo-fg',
+                  'focus:outline-none focus:ring-1 focus:ring-tokyo-blue'
+                )}
+              >
+                {(CHARSET_OPTIONS.some((option) => option.value === formData.encoding)
+                  ? CHARSET_OPTIONS
+                  : [{ value: formData.encoding, label: formData.encoding }, ...CHARSET_OPTIONS]
+                ).map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-tokyo-comment">Applies on the next connection.</p>
+            </div>
+
             {/* Agent Forwarding */}
             <div className="flex items-center gap-2">
               <input
@@ -374,7 +388,7 @@ export function EditServerDialog({ isOpen, server, onClose }: EditServerDialogPr
                   type={showSudoPassword ? 'text' : 'password'}
                   value={sudoPassword}
                   onChange={(e) => setSudoPassword(e.target.value)}
-                  placeholder="Leave empty to keep the current value"
+                  placeholder="Leave empty to keep the saved password"
                   className={cn(
                     'w-full px-3 py-2 pr-10 rounded-md',
                     'bg-tokyo-bg border border-tokyo-bg-hl text-tokyo-fg placeholder-tokyo-comment',
@@ -390,22 +404,7 @@ export function EditServerDialog({ isOpen, server, onClose }: EditServerDialogPr
                   {showSudoPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-tokyo-fg mb-1">Allowed sudo commands</label>
-              <textarea
-                value={sudoCommands}
-                onChange={(e) => setSudoCommands(e.target.value)}
-                placeholder="One exact command per line"
-                rows={3}
-                className={cn(
-                  'w-full px-3 py-2 rounded-md resize-y font-mono text-sm',
-                  'bg-tokyo-bg border border-tokyo-bg-hl text-tokyo-fg placeholder-tokyo-comment',
-                  'focus:outline-none focus:ring-1 focus:ring-tokyo-blue'
-                )}
-              />
-              <p className="mt-1 text-xs text-tokyo-comment">Sudo runs only commands that exactly match this list.</p>
+              <p className="mt-1 text-xs text-tokyo-comment">Saving this password authorizes every paired Agent with site access to run any non-interactive command as root on this server.</p>
             </div>
 
             {/* Post-login Command */}

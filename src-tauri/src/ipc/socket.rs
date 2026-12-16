@@ -147,6 +147,12 @@ pub enum IpcMessage {
     DetachSession {
         session_id: String,
     },
+    /// Open another shell on an existing session's SSH connection
+    SplitSession {
+        session_id: String,
+        cols: Option<u32>,
+        rows: Option<u32>,
+    },
     /// Kill/terminate a session
     KillSession {
         session_id: String,
@@ -1016,6 +1022,11 @@ impl IpcServer {
             | IpcMessage::CreateSessionWithCredentials { server_name, .. } => {
                 descriptions.push(("cli.session_create".into(), None, server_name.clone()))
             }
+            IpcMessage::SplitSession { session_id, .. } => descriptions.push((
+                "cli.session_split".into(),
+                Some(session_id.clone()),
+                "Open another shell on the existing connection".into(),
+            )),
             IpcMessage::SftpWriteFile { session_id, path, .. } | IpcMessage::SftpAddFile { session_id, path, .. } =>
                 descriptions.push(("cli.sftp_write".into(), Some(session_id.clone()), format!("Write {path} (contents omitted)"))),
             IpcMessage::SftpReadFile { session_id, path, .. } =>
@@ -1317,6 +1328,27 @@ impl IpcServer {
                     },
                     Err(e) => IpcMessage::Error {
                         message: format!("Failed to connect to '{}': {}", server_name, e),
+                    },
+                }
+            }
+            IpcMessage::SplitSession {
+                session_id,
+                cols,
+                rows,
+            } => {
+                let pty_config = Some(crate::ssh::PtyConfig {
+                    term: "xterm-256color".to_string(),
+                    cols: cols.unwrap_or(80),
+                    rows: rows.unwrap_or(24),
+                    pix_width: 0,
+                    pix_height: 0,
+                });
+                match rt.block_on(session_manager.split_session(&session_id, pty_config)) {
+                    std::result::Result::Ok(session) => IpcMessage::SessionCreated {
+                        session_id: session.id.clone(),
+                    },
+                    Err(error) => IpcMessage::Error {
+                        message: format!("Failed to split session: {}", error),
                     },
                 }
             }
