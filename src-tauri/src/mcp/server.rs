@@ -1405,6 +1405,21 @@ fn sudo_exec_command(command: &str) -> String {
     format!("sudo -S -p '' -- sh -c {quoted}")
 }
 
+fn sudo_command_result(output: String, exit_code: i32) -> Result<String, String> {
+    if exit_code != 0 {
+        let status = if exit_code < 0 {
+            "unknown".to_string()
+        } else {
+            exit_code.to_string()
+        };
+        return Err(format!(
+            "Remote command exited with status {status}: {}",
+            output.chars().take(4096).collect::<String>()
+        ));
+    }
+    Ok(output)
+}
+
 async fn tool_session_sudo(state: &McpState, args: &Value) -> Result<String, String> {
     let session_id = args
         .get("session_id")
@@ -1440,14 +1455,7 @@ async fn tool_session_sudo(state: &McpState, args: &Value) -> Result<String, Str
     let output = result
         .output
         .replace(password.as_str(), "[sudo password redacted]");
-    if result.exit_code > 0 {
-        return Err(format!(
-            "Remote command exited with status {}: {}",
-            result.exit_code,
-            output.chars().take(4096).collect::<String>()
-        ));
-    }
-    Ok(output)
+    sudo_command_result(output, result.exit_code)
 }
 
 async fn tool_session_read(state: &McpState, args: &Value) -> Result<String, String> {
@@ -2470,6 +2478,25 @@ mod tests {
         let stdin = zeroize::Zeroizing::new(format!("{}\n", password.as_str()));
 
         assert_eq!(stdin.as_str(), "sudo-secret\n");
+    }
+
+    #[test]
+    fn sudo_command_result_rejects_unknown_exit_status() {
+        assert!(sudo_command_result("done".to_string(), -1)
+            .unwrap_err()
+            .contains("status unknown"));
+    }
+
+    #[test]
+    fn sudo_command_result_rejects_nonzero_exit_status() {
+        assert!(sudo_command_result("failed".to_string(), 7)
+            .unwrap_err()
+            .contains("status 7"));
+    }
+
+    #[test]
+    fn sudo_command_result_accepts_zero_exit_status() {
+        assert_eq!(sudo_command_result("done".to_string(), 0).unwrap(), "done");
     }
 
     #[test]
