@@ -36,7 +36,8 @@
     "resources": {
       "../LICENSE": "LICENSE",
       "../NOTICE": "NOTICE",
-      "../licenses/legacy-MIT.txt": "licenses/legacy-MIT.txt"
+      "../licenses/legacy-MIT.txt": "licenses/legacy-MIT.txt",
+      "../licenses/Noto-Sans-Mono-Copyright.txt": "licenses/Noto-Sans-Mono-Copyright.txt"
     },
     "targets": [
       "deb",

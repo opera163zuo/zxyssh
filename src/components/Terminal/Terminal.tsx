@@ -9,6 +9,7 @@ import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
 import '@xterm/xterm/css/xterm.css';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useTerminalPreferencesStore } from '../../stores/terminalPreferencesStore';
+import { useNotificationStore } from '../../stores/notificationStore';
 import { CompletionPopup, type CompletionItem } from './CompletionPopup';
 import { themeColors } from './themeColors';
 import { getTerminalColorScheme, toXtermTheme } from './terminalThemes';
@@ -16,8 +17,14 @@ import { MobileKeyBar } from './MobileKeyBar';
 import { recordCommandHistory, useCompletion } from './useCompletion';
 import { applyTrackedInput, getClickedInputPosition, getCursorMoveSequence } from './inputCursor';
 import { ContextMenu, type ContextMenuItem } from '../ContextMenu';
+import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { flushInputBatch } from '../../lib/tauri';
-import { readText } from '@tauri-apps/plugin-clipboard-manager';
+import {
+  getPastedText,
+  isNativeTextInputTarget,
+  isTerminalKeyboardTarget,
+  isTerminalPasteShortcut,
+} from './terminalKeyboard';
 
 type ConnectionStatus = 'initializing' | 'listening' | 'receiving' | 'error';
 
@@ -363,36 +370,44 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
       const selection = xterm.getSelection();
       if (selection) {
         try {
-          await navigator.clipboard.writeText(selection);
+          await writeText(selection);
         } catch (err) {
           console.error('[Terminal] Failed to copy:', err);
+          useNotificationStore.getState().error('Copy failed', String(err));
         }
       }
+    }, []);
+
+    const pasteText = useCallback((text: string) => {
+      const sid = sessionIdRef.current;
+      if (!sid || !text) return;
+
+      const xterm = xtermRef.current;
+      if (xterm) {
+        xterm.paste(text);
+      } else {
+        sendInputForSessionRef.current(sid, text);
+      }
+      inputBufferRef.current = '';
+      cursorPositionRef.current = 0;
+      completionActionsRef.current.hideCompletions();
+      completionActionsRef.current.clearGhostText();
     }, []);
 
     const handlePaste = useCallback(async () => {
       const sid = sessionIdRef.current;
-      if (!sid) return;
+      const xterm = xtermRef.current;
+      if (!sid || !xterm) return;
 
       try {
         const text = await readText();
-        if (text) {
-          const xterm = xtermRef.current;
-          if (xterm) {
-            // xterm adds bracketed-paste markers when the active TUI requests them.
-            xterm.paste(text);
-          } else {
-            sendInputForSessionRef.current(sid, text);
-          }
-          inputBufferRef.current = '';
-          cursorPositionRef.current = 0;
-          completionActionsRef.current.hideCompletions();
-          completionActionsRef.current.clearGhostText();
-        }
+        if (sessionIdRef.current !== sid || xtermRef.current !== xterm) return;
+        if (text) pasteText(text);
       } catch (err) {
         console.error('[Terminal] Failed to paste:', err);
+        useNotificationStore.getState().error('Paste failed', 'Could not read the system clipboard.', 5000);
       }
-    }, []);
+    }, [pasteText]);
 
     const runFind = useCallback((direction: 'next' | 'previous') => {
       const addon = searchAddonRef.current;
@@ -472,13 +487,10 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
       setContextMenu((prev) => ({ ...prev, visible: false }));
     }, []);
 
-    const isNativeTextInputTarget = (target: EventTarget | null): boolean => {
-      if (!(target instanceof HTMLElement)) return false;
-      return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
-    };
-
     useEffect(() => {
       const handleKeyDown = (e: KeyboardEvent) => {
+        if (isTerminalKeyboardTarget(e.target)) return;
+
         // Preserve browser-native editing shortcuts inside text inputs/textarea/contenteditable
         if (isNativeTextInputTarget(e.target)) return;
 
@@ -849,6 +861,11 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
       terminalElement.addEventListener('mouseup', handleTerminalMouseUp);
 
       xterm.attachCustomKeyEventHandler((event: KeyboardEvent) => {
+        if (event.type === 'keydown' && isTerminalPasteShortcut(event)) {
+          event.preventDefault();
+          void handlePaste();
+          return false;
+        }
         if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'o') return false;
         if (event.ctrlKey && event.code === 'Space' && event.type === 'keydown') {
           event.preventDefault();
@@ -888,35 +905,6 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
           return;
         }
 
-        if (compState.visible) {
-          if (data === '\x1b[A') {
-            compActions.selectPrev();
-            return;
-          }
-          if (data === '\x1b[B') {
-            compActions.selectNext();
-            return;
-          }
-        }
-
-        if (data === '\x1b[C' && compState.ghostText && inputBufferRef.current.length > 0) {
-          const sid = sessionIdRef.current;
-          if (sid) {
-            sendInputFastRef.current(sid, compState.ghostText);
-          }
-          const cursor = cursorPositionRef.current;
-          inputBufferRef.current =
-            inputBufferRef.current.slice(0, cursor) +
-            compState.ghostText +
-            inputBufferRef.current.slice(cursor);
-          cursorPositionRef.current = cursor + compState.ghostText.length;
-          compActions.clearGhostText();
-          if (compState.visible) {
-            compActions.hideCompletions();
-          }
-          return;
-        }
-
         const previousBuffer = inputBufferRef.current;
         const trackedInput = applyTrackedInput(
           previousBuffer,
@@ -950,6 +938,24 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
               getCompletionPosition(xterm, terminalRef.current, { afterCursor: true, viewportRelative: true })
             );
           }
+        } else if (compState.visible && data === '\x1b[A') {
+          compActions.selectPrev();
+          return;
+        } else if (compState.visible && data === '\x1b[B') {
+          compActions.selectNext();
+          return;
+        } else if (data === '\x1b[C' && compState.ghostText && inputBufferRef.current.length > 0) {
+          const sid = sessionIdRef.current;
+          if (sid) sendInputFastRef.current(sid, compState.ghostText);
+          const cursor = cursorPositionRef.current;
+          inputBufferRef.current =
+            inputBufferRef.current.slice(0, cursor) +
+            compState.ghostText +
+            inputBufferRef.current.slice(cursor);
+          cursorPositionRef.current = cursor + compState.ghostText.length;
+          compActions.clearGhostText();
+          compActions.hideCompletions();
+          return;
         } else if (!trackedInput.known) {
           compActions.hideCompletions();
           compActions.clearGhostText();
@@ -992,6 +998,15 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
         }
         onDataRef.current?.(data);
       });
+
+      const handleTerminalPaste = (event: ClipboardEvent) => {
+        const text = getPastedText(event);
+        if (!text) return;
+        event.preventDefault();
+        event.stopPropagation();
+        pasteText(text);
+      };
+      terminalElement.addEventListener('paste', handleTerminalPaste, true);
 
       xterm.onResize(({ cols, rows }) => {
         handleTerminalResize(cols, rows);
@@ -1100,6 +1115,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
         disposed = true;
         terminalScreen?.removeEventListener('click', handleTerminalClick);
         terminalElement.removeEventListener('mouseup', handleTerminalMouseUp);
+        terminalElement.removeEventListener('paste', handleTerminalPaste, true);
         resizeObserver?.disconnect();
         if (resizeAnimationFrame !== null) {
           cancelAnimationFrame(resizeAnimationFrame);

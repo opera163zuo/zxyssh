@@ -10,6 +10,10 @@ Saving a site's sudo password authorizes paired Agents with access to that site 
 
 Terminal sessions add searchable command history, configurable quick commands, splits and presentation preferences. The active pane, session ownership and per-site encoding remain intact across the revised terminal workflow.
 
+### Terminal clipboard and font compatibility
+
+Use the native desktop clipboard for terminal paste shortcuts and menu actions, route arrow keys to the remote terminal while local suggestions are visible, and bundle Noto Sans Mono Regular and Bold for consistent rendering.
+
 ## 2.6.0 — 2026-11-04
 
 ### Paired Agents can move binary content

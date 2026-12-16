@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "terminal-clipboard",
+  "description": "Plain-text clipboard access for local desktop windows",
+  "platforms": ["linux"],
+  "windows": ["main", "detach-*"],
+  "permissions": [
+    "clipboard-manager:allow-read-text",
+    "clipboard-manager:allow-write-text"
+  ]
+}
