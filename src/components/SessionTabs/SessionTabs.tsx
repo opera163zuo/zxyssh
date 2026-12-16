@@ -1,6 +1,6 @@
 import { useState, useCallback, memo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, X, Loader2, AlertCircle, Wifi, Monitor, RefreshCw, ExternalLink, Save } from 'lucide-react';
+import { Plus, X, Loader2, AlertCircle, Wifi, Monitor, RefreshCw, ExternalLink, Save, Columns2, Rows2 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { ContextMenu, type ContextMenuItem } from '../ContextMenu';
 import { useSessionStore, type Session, type SessionState, type SessionType } from '../../stores/sessionStore';
@@ -20,6 +20,8 @@ interface SessionTabsProps {
   onReconnectSession?: (session: Session) => void;
   /** Callback when a session tab should open in its own OS window */
   onOpenSessionInWindow?: (session: Session) => void;
+  /** Open another shell on the same SSH connection, beside or below this tab. */
+  onSplitSession?: (session: Session, direction: 'row' | 'column') => void;
   /** Drop a dragged tab onto a terminal pane edge: split that pane. */
   onPaneDropTab?: (
     paneId: string,
@@ -248,6 +250,7 @@ interface TabContextMenuProps {
   session: Session;
   onReconnect: () => void;
   onOpenInWindow?: () => void;
+  onSplit?: (direction: 'row' | 'column') => void;
   onClose: () => void;
 }
 
@@ -257,6 +260,7 @@ function TabContextMenu({
   session,
   onReconnect,
   onOpenInWindow,
+  onSplit,
   onClose,
 }: TabContextMenuProps) {
   const { t } = useTranslation();
@@ -272,7 +276,25 @@ function TabContextMenu({
       onClick: onReconnect,
     });
   }
+  if (onSplit) {
+    if (items.length > 0) items.push({ id: 'split-divider', label: '', onClick: () => {}, divider: true });
+    items.push(
+      {
+        id: 'split-right',
+        label: t('session.splitRight'),
+        icon: <Columns2 className="w-3 h-3 text-tokyo-green" />,
+        onClick: () => onSplit('row'),
+      },
+      {
+        id: 'split-down',
+        label: t('session.splitDown'),
+        icon: <Rows2 className="w-3 h-3 text-tokyo-green" />,
+        onClick: () => onSplit('column'),
+      }
+    );
+  }
   if (onOpenInWindow) {
+    if (items.length > 0) items.push({ id: 'window-divider', label: '', onClick: () => {}, divider: true });
     items.push({
       id: 'open-in-window',
       label: t('session.openInWindow'),
@@ -295,7 +317,7 @@ function TabContextMenu({
 /**
  * Session tabs component displaying all active sessions
  */
-export function SessionTabs({ onNewSession, onReconnectSession, onOpenSessionInWindow, onPaneDropTab, rightActions, onSaveLayout }: SessionTabsProps) {
+export function SessionTabs({ onNewSession, onReconnectSession, onOpenSessionInWindow, onSplitSession, onPaneDropTab, rightActions, onSaveLayout }: SessionTabsProps) {
   const { t } = useTranslation();
   const { sessions, activeSessionId, setActiveSession, killSession, killLocalShellSession, moveSessionBefore } =
     useSessionStore();
@@ -478,6 +500,9 @@ export function SessionTabs({ onNewSession, onReconnectSession, onOpenSessionInW
           session={contextMenu.session}
           onReconnect={() => handleReconnect(contextMenu.session)}
           onOpenInWindow={onOpenSessionInWindow ? () => onOpenSessionInWindow(contextMenu.session) : undefined}
+          onSplit={onSplitSession && contextMenu.session.sessionType === 'ssh' && contextMenu.session.state === 'connected'
+            ? (direction) => onSplitSession(contextMenu.session, direction)
+            : undefined}
           onClose={() => setContextMenu(null)}
         />
       )}

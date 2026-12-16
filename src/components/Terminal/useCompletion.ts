@@ -1,9 +1,9 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
+import { safeInvoke } from '../../lib/tauri';
 import { getCommandSuggestions, getCompletionQuery, getHistorySuggestions } from './completionData';
 import type { CompletionItem, CompletionType } from './CompletionPopup';
 
 const MAX_HISTORY_SIZE = 500;
-const HISTORY_STORAGE_KEY = 'zxyssh_command_history';
 const AUTO_TRIGGER_MIN_CHARS = 2;
 // Debounce local completion (fuzzy match + ghost text) so rapid keystrokes
 // don't run the full O(n*m) scan on every keypress and block the main thread.
@@ -127,34 +127,58 @@ function fuzzyMatch(pattern: string, text: string): FuzzyMatchResult {
   return { matches: false, score: 0, ranges: [] };
 }
 
-function getHistoryStorageKey(scope: string): string {
-  return scope === 'global' ? HISTORY_STORAGE_KEY : `${HISTORY_STORAGE_KEY}:${scope}`;
-}
+const historyCache = new Map<string, string[]>();
+const historyQueues = new Map<string, Promise<void>>();
 
 function loadHistory(scope: string): string[] {
-  try {
-    const stored = globalThis.localStorage?.getItem(getHistoryStorageKey(scope));
-    if (stored) {
-      const parsed = JSON.parse(stored);
-      if (Array.isArray(parsed)) {
-        return parsed.slice(-MAX_HISTORY_SIZE);
-      }
-    }
-  } catch {
-    // Completion still works without persisted history.
-  }
-  return [];
+  return historyCache.get(scope) ?? [];
 }
 
-function saveHistory(history: string[], scope: string): void {
-  try {
-    globalThis.localStorage?.setItem(
-      getHistoryStorageKey(scope),
-      JSON.stringify(history.slice(-MAX_HISTORY_SIZE))
-    );
-  } catch {
-    // Completion still works without persisted history.
-  }
+function enqueueHistory<T>(scope: string, operation: () => Promise<T>): Promise<T> {
+  const previous = historyQueues.get(scope) ?? Promise.resolve();
+  const current = previous.catch(() => undefined).then(operation);
+  historyQueues.set(scope, current.then(() => undefined, () => undefined));
+  return current;
+}
+
+export function readCommandHistory(scope: string): Promise<string[]> {
+  return enqueueHistory(scope, async () => {
+    const result = await safeInvoke<{ commands: string[] }>('terminal_history_get', { request: { scope } });
+    if (result.success) {
+      historyCache.set(scope, result.data.commands);
+      window.dispatchEvent(new CustomEvent('zxyssh:command-history-updated', { detail: { scope, commands: result.data.commands } }));
+    }
+    return result.success ? result.data.commands : historyCache.get(scope) ?? [];
+  });
+}
+
+export function recordCommandHistory(scope: string, command: string): Promise<string[]> {
+  return enqueueHistory(scope, async () => {
+    const current = historyCache.get(scope) ?? [];
+    const normalized = command.trim();
+    if (!normalized || current[current.length - 1] === normalized) return current;
+    const optimistic = [...current, normalized].slice(-MAX_HISTORY_SIZE);
+    historyCache.set(scope, optimistic);
+    const result = await safeInvoke<{ commands: string[] }>('terminal_history_record', {
+      request: { scope, command: normalized },
+    });
+    if (result.success) {
+      historyCache.set(scope, result.data.commands);
+      window.dispatchEvent(new CustomEvent('zxyssh:command-history-updated', { detail: { scope, commands: result.data.commands } }));
+      return result.data.commands;
+    }
+    return optimistic;
+  });
+}
+
+export function clearCommandHistory(scope: string): Promise<void> {
+  return enqueueHistory(scope, async () => {
+    const result = await safeInvoke<void>('terminal_history_clear', { request: { scope } });
+    if (result.success) {
+      historyCache.set(scope, []);
+      window.dispatchEvent(new CustomEvent('zxyssh:command-history-cleared', { detail: { scope } }));
+    }
+  });
 }
 
 function getEnvVarSuggestions(input: string, maxResults = 5): CompletionItem[] {
@@ -193,8 +217,27 @@ export function useCompletion(historyScope = 'global'): [CompletionState, Comple
   const localCompletionRequestIdRef = useRef(0);
 
   useEffect(() => {
+    let current = true;
     historyScopeRef.current = historyScope;
     historyRef.current = loadHistory(historyScope);
+    const updateHistory = (event: Event) => {
+      const detail = (event as CustomEvent<{ scope: string; commands: string[] }>).detail;
+      if (detail?.scope === historyScopeRef.current) historyRef.current = detail.commands;
+    };
+    const clearHistory = (event: Event) => {
+      const detail = (event as CustomEvent<{ scope: string }>).detail;
+      if (detail?.scope === historyScopeRef.current) historyRef.current = [];
+    };
+    window.addEventListener('zxyssh:command-history-updated', updateHistory);
+    window.addEventListener('zxyssh:command-history-cleared', clearHistory);
+    void readCommandHistory(historyScope).then((commands) => {
+      if (current && historyScopeRef.current === historyScope) historyRef.current = commands;
+    });
+    return () => {
+      current = false;
+      window.removeEventListener('zxyssh:command-history-updated', updateHistory);
+      window.removeEventListener('zxyssh:command-history-cleared', clearHistory);
+    };
   }, [historyScope]);
 
   // Clear any pending debounced local completion timer on unmount to avoid
@@ -452,14 +495,9 @@ export function useCompletion(historyScope = 'global'): [CompletionState, Comple
   }, [getSelectedItem, completionPrefix]);
 
   const addToHistory = useCallback((command: string) => {
-    const trimmed = command.trim();
-    if (!trimmed) return;
-
-    const lastCommand = historyRef.current[historyRef.current.length - 1];
-    if (lastCommand === trimmed) return;
-
-    historyRef.current = [...historyRef.current, trimmed].slice(-MAX_HISTORY_SIZE);
-    saveHistory(historyRef.current, historyScopeRef.current);
+    void recordCommandHistory(historyScopeRef.current, command).then((commands) => {
+      historyRef.current = commands;
+    });
   }, []);
 
   const state: CompletionState = useMemo(() => ({

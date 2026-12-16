@@ -30,6 +30,19 @@ pub struct ServerInput {
     #[serde(default)]
     #[serde(alias = "agentForwarding")]
     pub agent_forwarding: bool,
+    #[serde(default)]
+    pub encoding: Option<String>,
+}
+
+/// Validate a stored charset label and normalize it to its canonical name.
+/// Empty values clear to the UTF-8 default; unknown labels are rejected.
+fn normalize_encoding(label: Option<&str>) -> Result<Option<String>, String> {
+    let Some(label) = label.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    encoding_rs::Encoding::for_label(label.as_bytes())
+        .map(|encoding| Some(encoding.name().to_ascii_lowercase()))
+        .ok_or_else(|| format!("Unknown character encoding: {}", label))
 }
 
 /// Group input from frontend
@@ -75,6 +88,8 @@ pub fn add_server(db: State<'_, Arc<Database>>, server: ServerInput) -> Result<S
         jump_host_id: server.jump_host_id,
         post_login_command: server.post_login_command,
         agent_forwarding: server.agent_forwarding,
+        encoding: normalize_encoding(server.encoding.as_deref())?
+            .unwrap_or_else(crate::storage::models::default_encoding),
     };
 
     db.server_add(&mut new_server)
@@ -121,6 +136,7 @@ pub struct ServerUpdateInput {
     pub post_login_command: Option<Option<String>>,
     #[serde(alias = "agentForwarding")]
     pub agent_forwarding: Option<bool>,
+    pub encoding: Option<String>,
 }
 
 fn deserialize_present_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -178,6 +194,11 @@ pub fn update_server(
         agent_forwarding: updates
             .agent_forwarding
             .unwrap_or(existing.agent_forwarding),
+        encoding: match updates.encoding.as_deref() {
+            Some(label) => normalize_encoding(Some(label))?
+                .unwrap_or_else(crate::storage::models::default_encoding),
+            None => existing.encoding,
+        },
     };
 
     if updated_server.name.trim().is_empty()
@@ -289,7 +310,7 @@ pub fn save_credential(
 }
 
 /// Input for saved sudo credentials.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveSudoCredentialInput {
     pub server_name: String,
@@ -312,31 +333,6 @@ pub fn clear_sudo_credential(
 ) -> Result<(), String> {
     db.sudo_credential_delete(&request.server_name)
         .map_err(|error| format!("Failed to clear sudo credentials: {error}"))
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveSudoPolicyInput {
-    pub server_name: String,
-    pub commands: Vec<String>,
-}
-
-#[tauri::command]
-pub fn save_sudo_policy(
-    db: State<'_, Arc<Database>>,
-    request: SaveSudoPolicyInput,
-) -> Result<(), String> {
-    db.sudo_policy_save(&request.server_name, &request.commands)
-        .map_err(|error| format!("Failed to save sudo policy: {error}"))
-}
-
-#[tauri::command]
-pub fn clear_sudo_policy(
-    db: State<'_, Arc<Database>>,
-    request: CredentialServerInput,
-) -> Result<(), String> {
-    db.sudo_policy_delete(&request.server_name)
-        .map_err(|error| format!("Failed to clear sudo policy: {error}"))
 }
 
 /// Non-secret metadata describing whether saved credentials are available.

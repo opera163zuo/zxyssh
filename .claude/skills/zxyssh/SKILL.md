@@ -76,7 +76,7 @@ Paired Agents get exactly these tools:
 | `server_list` | none | Saved sites as `{id, name}` pairs |
 | `session_create` | `server_name` (required) | A new session the Agent owns |
 | `session_send_input` | `session_id`, `data`, optional `keys`, `append_enter` | Bytes delivered to that PTY |
-| `session_sudo` | `session_id`, `command` | Output of an allowlisted privileged command |
+| `session_sudo` | `session_id`, `command` | Output of any non-interactive command run as root when the site has a saved sudo password |
 | `session_read` | `session_id`, optional `max_bytes` (up to 65536) | Trailing terminal output |
 | `session_resize` | `session_id`, `cols`, `rows` | Updated PTY size |
 | `session_kill` | `session_id` | That session terminated |
@@ -100,10 +100,10 @@ Host-key trust is checked by the service before authentication, including the re
 
 ## Privileged commands
 
-`session_sudo` runs a command as root only when a person has configured both a sudo credential and an exact allowlist for that site. The service decrypts the password and injects it over the SSH channel; the Agent never receives or supplies it.
+`session_sudo` runs any non-interactive command as root when a person has saved a sudo password for that site. Saving the password grants every paired Agent that can access the site unrestricted sudo there; the service decrypts and injects the password over SSH, and the Agent never receives or supplies it.
 
-- Request the command exactly as configured. Near matches, shell metacharacter tricks, and unlisted commands are refused.
-- Missing credential, missing policy, or an interactive password change are refused rather than escalated.
+- Use `session_sudo` for privileged commands; the ordinary terminal input tool does not perform this server-managed password injection.
+- A missing credential or an interactive password change is refused rather than escalated.
 - Never ask for the sudo password, and never put any secret in `data`. Passwords and keys are not commands to log.
 
 ## Human and Agent collaboration

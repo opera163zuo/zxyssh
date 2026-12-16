@@ -221,7 +221,7 @@ systemctl --user start zxyssh-mcp.service
 ## 8. What this service does not do
 
 - **No shared isolation between Agents.** They share one database, but each paired HTTP Agent can only use sessions it created through the LAN tool surface. Two Agents are still not full tenants; saved sites and the configured sudo capability are common to the service.
-- **No arbitrary root shell guarantee.** `session_sudo` is an explicit configured-password operation; any Agent with the token can request the configured site's sudo capability. Do not configure it unless that is intended, and do not treat it as protection from a command running as root on the target host.
+- **Configured sudo is unrestricted root access.** Saving a site's sudo password authorizes all paired Agents with site access to run arbitrary non-interactive commands as root without per-command approval. Do not configure it unless that is intended.
 - **No TLS in the process.** Use a proxy or a private network, as above.
 - **No browser-origin checks.** The endpoint is for native MCP clients; requests
   carrying an `Origin` header are not validated, so do not expose it to browsers.

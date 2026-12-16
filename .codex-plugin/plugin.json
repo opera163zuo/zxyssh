@@ -1,6 +1,6 @@
 {
   "name": "zxyssh",
-  "version": "2.6.1",
+  "version": "2.6.2",
   "description": "Drive saved SSH sites through the zxySSH MCP service, with credentials held on the host.",
   "author": {
     "name": "zxySSH"
@@ -24,7 +24,7 @@
       "Saved site listing by name",
       "Agent-owned terminal sessions",
       "Terminal input and output",
-      "Server-managed sudo within a configured allowlist"
+      "Unrestricted server-managed sudo for sites with a saved sudo password"
     ],
     "defaultPrompt": [
       "List the sites saved on the zxySSH service.",

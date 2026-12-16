@@ -26,6 +26,7 @@ fn server(name: &str) -> Server {
         jump_host_id: None,
         post_login_command: None,
         agent_forwarding: false,
+        encoding: "utf-8".to_string(),
     }
 }
 

@@ -1,10 +1,18 @@
 # Changelog
 
-## 2.6.1 — 2026-12-06
+## 2.6.2 — 2026-12-16
 
-- Use the native desktop clipboard for terminal paste shortcuts and menu actions, and surface clipboard failures instead of silently ignoring them.
-- Send arrow keys to the remote terminal even when local suggestions are visible.
-- Bundle Noto Sans Mono Regular and Bold for consistent terminal text rendering.
+### Saved sudo credentials authorize unrestricted Agent sudo
+
+Saving a site's sudo password authorizes paired Agents with access to that site to run arbitrary non-interactive commands as root without a command allowlist or another approval. The service keeps the password encrypted at rest, injects it through a separate SSH exec channel, and never returns it to the Agent. Interactive TTY prompts remain unsupported.
+
+### Terminal workflow improvements
+
+Terminal sessions add searchable command history, configurable quick commands, splits and presentation preferences. The active pane, session ownership and per-site encoding remain intact across the revised terminal workflow.
+
+### Terminal clipboard and font compatibility
+
+Use the native desktop clipboard for terminal paste shortcuts and menu actions, route arrow keys to the remote terminal while local suggestions are visible, and bundle Noto Sans Mono Regular and Bold for consistent rendering.
 
 ## 2.6.0 — 2026-11-04
 
@@ -336,11 +344,11 @@ Paired Agents see only terminal input and output. The server-side connect path u
 
 Agents create sessions by saved site name only, always get a fresh session, and can subsequently touch only sessions they created. `session_kill` no longer accepts the batch form for a paired Agent: an Agent can terminate its own single session and nothing else.
 
-Sudo is delegated without exposing the password. Each site can store a sudo credential and an exact allowlist of non-interactive commands; the service decrypts the password, injects it over the SSH channel and refuses anything not configured, anything needing an interactive password prompt, and anything where no policy exists.
+Sudo is delegated without exposing the password. Saving a site's sudo credential authorizes every paired Agent with access to that site to run arbitrary non-interactive commands as root without a command allowlist or another approval. The service decrypts and injects the password over the SSH channel; commands requiring an interactive TTY are refused.
 
 ### Desktop as the site manager
 
-The interface follows the MobaXterm shape a person expects: a site tree with nested groups and connection status on the left, tabbed terminals in the centre, SFTP and the file workspace alongside, and an activity panel that shows what an Agent did. Adding or editing a site also captures the sudo password and its command allowlist.
+The interface follows the MobaXterm shape a person expects: a site tree with nested groups and connection status on the left, tabbed terminals in the centre, SFTP and the file workspace alongside, and an activity panel that shows what an Agent did. Adding or editing a site also captures the sudo password; saving it grants unrestricted non-interactive sudo to paired Agents with access to that site.
 
 Everything unrelated to this workflow is removed rather than hidden: the plugin marketplace, plugin panels and plugin workspace, command history, snippets, quick commands, the tunnel panel, workspace-change views, the coding-agent launcher and its dedicated terminal mode.
 

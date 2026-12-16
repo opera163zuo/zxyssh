@@ -245,8 +245,7 @@ pub async fn probe_host_key(
     state: State<'_, FingerprintState>,
     request: ProbeHostKeyRequest,
 ) -> Result<ProbeHostKeyResponse, String> {
-    let (output_tx, _output_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
-    let mut client = SshClient::new(output_tx);
+    let mut client = SshClient::new();
     client.set_host_key_check(HostKeyCheck::new(
         state.store.clone(),
         request.host.clone(),

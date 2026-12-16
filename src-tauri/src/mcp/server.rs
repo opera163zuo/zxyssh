@@ -981,6 +981,7 @@ async fn tool_server_add(state: &McpState, args: &Value) -> Result<String, Strin
         jump_host_id: None,
         post_login_command: None,
         agent_forwarding: false,
+        encoding: crate::storage::models::default_encoding(),
     };
 
     state
@@ -1387,6 +1388,38 @@ fn named_key_bytes(key: &str) -> Result<&'static [u8], String> {
     }
 }
 
+fn sudo_password(
+    database: &Database,
+    server_name: &str,
+) -> Result<zeroize::Zeroizing<String>, String> {
+    database
+        .sudo_credential_get(server_name)
+        .map_err(|error| format!("Failed to load configured sudo credentials: {error}"))?
+        .map(zeroize::Zeroizing::new)
+        .ok_or_else(|| format!("No sudo credential is configured for '{server_name}'."))
+}
+
+fn sudo_exec_command(command: &str) -> String {
+    let script = format!("exec </dev/null; {command}");
+    let quoted = format!("'{}'", script.replace('\'', "'\\''"));
+    format!("sudo -S -p '' -- sh -c {quoted}")
+}
+
+fn sudo_command_result(output: String, exit_code: i32) -> Result<String, String> {
+    if exit_code != 0 {
+        let status = if exit_code < 0 {
+            "unknown".to_string()
+        } else {
+            exit_code.to_string()
+        };
+        return Err(format!(
+            "Remote command exited with status {status}: {}",
+            output.chars().take(4096).collect::<String>()
+        ));
+    }
+    Ok(output)
+}
+
 async fn tool_session_sudo(state: &McpState, args: &Value) -> Result<String, String> {
     let session_id = args
         .get("session_id")
@@ -1402,27 +1435,11 @@ async fn tool_session_sudo(state: &McpState, args: &Value) -> Result<String, Str
     }
 
     let session = resolve_session(state, session_id).await?;
-    let allowed_commands = state
-        .database
-        .sudo_policy_get(&session.server_name)
-        .map_err(|error| format!("Failed to load sudo policy: {error}"))?;
-    if !allowed_commands.iter().any(|allowed| allowed == command) {
-        return Err("Sudo command is not in the server's exact allowlist".to_string());
-    }
-    let password = state
-        .database
-        .sudo_credential_get(&session.server_name)
-        .map_err(|error| format!("Failed to load configured sudo credentials: {error}"))?
-        .ok_or_else(|| {
-            format!(
-                "No sudo credential is configured for '{}'.",
-                session.server_name
-            )
-        })?;
-    let password = zeroize::Zeroizing::new(password);
-    let stdin = zeroize::Zeroizing::new(format!("{}\n{}\n", password.as_str(), command));
-    let output = session
-        .exec_command_with_stdin("sudo -S -p '' -- sh -s", Some(stdin.as_str()))
+    let password = sudo_password(&state.database, &session.server_name)?;
+    let command = sudo_exec_command(command);
+    let stdin = zeroize::Zeroizing::new(format!("{}\n", password.as_str()));
+    let result = session
+        .exec_command_with_stdin_result(&command, Some(stdin.as_str()))
         .await
         .map_err(|error| {
             let message = error.to_string();
@@ -1432,10 +1449,13 @@ async fn tool_session_sudo(state: &McpState, args: &Value) -> Result<String, Str
                 "Sudo refused non-interactive execution; no password was sent to the terminal."
                     .to_string()
             } else {
-                "Configured sudo command failed".to_string()
+                message.replace(password.as_str(), "[sudo password redacted]")
             }
         })?;
-    Ok(output.replace(password.as_str(), "[sudo password redacted]"))
+    let output = result
+        .output
+        .replace(password.as_str(), "[sudo password redacted]");
+    sudo_command_result(output, result.exit_code)
 }
 
 async fn tool_session_read(state: &McpState, args: &Value) -> Result<String, String> {
@@ -2413,6 +2433,70 @@ mod tests {
                 Arc::new(token.to_string()),
                 require_bearer_token,
             ))
+    }
+
+    #[test]
+    fn sudo_requires_a_saved_site_credential() {
+        let temp = tempfile::tempdir().unwrap();
+        let database = Database::new_at(temp.path().join("sudo.db")).unwrap();
+
+        assert!(sudo_password(&database, "missing").is_err());
+    }
+
+    #[test]
+    fn sudo_password_works_without_a_command_policy() {
+        let temp = tempfile::tempdir().unwrap();
+        let database = Database::new_at(temp.path().join("sudo.db")).unwrap();
+        database
+            .sudo_credential_save("site", "sudo-secret")
+            .unwrap();
+
+        let password = sudo_password(&database, "site").unwrap();
+
+        assert_eq!(password.as_str(), "sudo-secret");
+    }
+
+    #[test]
+    fn sudo_exec_command_quotes_the_requested_script() {
+        let command = "printf '%s' \"$HOME\"; whoami";
+        let expected = format!(
+            "sudo -S -p '' -- sh -c '{}'",
+            format!("exec </dev/null; {command}").replace('\'', "'\\''")
+        );
+        assert_eq!(sudo_exec_command(command), expected);
+    }
+
+    #[test]
+    fn sudo_stdin_contains_only_the_saved_password() {
+        let temp = tempfile::tempdir().unwrap();
+        let database = Database::new_at(temp.path().join("sudo.db")).unwrap();
+        database
+            .sudo_credential_save("site", "sudo-secret")
+            .unwrap();
+
+        let password = sudo_password(&database, "site").unwrap();
+        let stdin = zeroize::Zeroizing::new(format!("{}\n", password.as_str()));
+
+        assert_eq!(stdin.as_str(), "sudo-secret\n");
+    }
+
+    #[test]
+    fn sudo_command_result_rejects_unknown_exit_status() {
+        assert!(sudo_command_result("done".to_string(), -1)
+            .unwrap_err()
+            .contains("status unknown"));
+    }
+
+    #[test]
+    fn sudo_command_result_rejects_nonzero_exit_status() {
+        assert!(sudo_command_result("failed".to_string(), 7)
+            .unwrap_err()
+            .contains("status 7"));
+    }
+
+    #[test]
+    fn sudo_command_result_accepts_zero_exit_status() {
+        assert_eq!(sudo_command_result("done".to_string(), 0).unwrap(), "done");
     }
 
     #[test]

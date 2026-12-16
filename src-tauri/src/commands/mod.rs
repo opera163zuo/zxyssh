@@ -9,6 +9,7 @@ pub mod plugin;
 pub mod server;
 pub mod session;
 pub mod sftp;
+pub mod terminal;
 pub mod workspace_window;
 
 pub use agent::*;
@@ -21,6 +22,7 @@ pub use plugin::*;
 pub use server::*;
 pub use session::*;
 pub use sftp::*;
+pub use terminal::*;
 
 // Re-export server status types for use in frontend
 pub use session::{CpuInfo, DiskInfo, MemoryInfo, NetworkInfo, ServerStatus};
